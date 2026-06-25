@@ -1,0 +1,265 @@
+"""VAE loss: per-substructure reconstruction term + KL divergence.
+
+The combined loss is:
+
+    L = Σᵢ[ chamfer(coarse_i, target_i) + alpha · chamfer(dense_i, target_i) ]
+        + kl_weight · KL(q(z|x) ‖ p(z))
+
+where the sum is over the 4 anatomical substructures (LV, RV, RVFW, EPI),
+``coarse_i`` / ``dense_i`` are per-substructure decoder outputs with shapes
+``(B, P_coarse, 3)`` / ``(B, P_dense, 3)`` (viewed per-substructure), and
+``target_i`` is the corresponding ground-truth point cloud ``(B, P, 3)``.
+
+KL divergence assumes a diagonal Gaussian posterior
+``q(z|x) = N(mu, diag(exp(logvar)))``.
+
+Standalone utilities:
+- ``chamfer_distance``: symmetric Chamfer on flat ``(B, P, 3)`` tensors.
+- ``substructure_chamfer``: Chamfer summed over substructures, accepts
+  ``(B, 4, P, 3)`` tensors.
+- ``emd_loss``: entropy-regularised Earth Mover's Distance via Sinkhorn OT.
+"""
+
+from __future__ import annotations
+
+import torch
+
+
+def chamfer_distance(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+) -> torch.Tensor:
+    """Symmetric Chamfer distance between two point clouds.
+
+    Args:
+        pred: Float tensor of shape ``(B, P, 3)``.
+        target: Float tensor of shape ``(B, Q, 3)``.
+
+    Returns:
+        Scalar mean Chamfer distance averaged over the batch.
+    """
+    # Pairwise squared distances: (B, P, Q)
+    # ||p - t||^2 = ||p||^2 + ||t||^2 - 2 p·t
+    pred_sq = (pred**2).sum(dim=-1, keepdim=True)  # (B, P, 1)
+    tgt_sq = (target**2).sum(dim=-1, keepdim=True)  # (B, Q, 1)
+    cross = torch.bmm(pred, target.transpose(1, 2))  # (B, P, Q)
+    dist2 = pred_sq + tgt_sq.transpose(1, 2) - 2.0 * cross  # (B, P, Q)
+
+    # Clamp to avoid numerical negatives from floating-point errors
+    dist2 = dist2.clamp(min=0.0)
+
+    # Nearest-neighbour distances in each direction
+    nn_pred_to_tgt = dist2.min(dim=2).values.mean(dim=1)  # (B,)
+    nn_tgt_to_pred = dist2.min(dim=1).values.mean(dim=1)  # (B,)
+
+    return (nn_pred_to_tgt + nn_tgt_to_pred).mean()
+
+
+def substructure_chamfer(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+) -> torch.Tensor:
+    """Chamfer distance summed over 4 anatomical substructures.
+
+    Folds the substructure dimension into the batch dimension to compute all
+    4 per-substructure Chamfer distances in a single vectorised call, then
+    sums over substructures and averages over the batch.
+
+    Args:
+        pred: Float tensor of shape ``(B, 4, P, 3)``.
+        target: Float tensor of shape ``(B, 4, Q, 3)``.
+
+    Returns:
+        Scalar: sum of 4 batch-averaged Chamfer distances, one per substructure.
+    """
+    B, n_sub, P, _ = pred.shape
+    Q = target.shape[2]
+
+    # Fold substructure dim into batch: (B*4, P/Q, 3)
+    pred_flat = pred.reshape(B * n_sub, P, 3)
+    tgt_flat = target.reshape(B * n_sub, Q, 3)
+
+    # Pairwise squared distances: (B*4, P, Q)
+    pred_sq = (pred_flat**2).sum(dim=-1, keepdim=True)  # (B*4, P, 1)
+    tgt_sq = (tgt_flat**2).sum(dim=-1, keepdim=True)  # (B*4, Q, 1)
+    cross = torch.bmm(pred_flat, tgt_flat.transpose(1, 2))  # (B*4, P, Q)
+    dist2 = (pred_sq + tgt_sq.transpose(1, 2) - 2.0 * cross).clamp(min=0.0)
+
+    # Nearest-neighbour distances: (B*4,)
+    nn_p2t = dist2.min(dim=2).values.mean(dim=1)
+    nn_t2p = dist2.min(dim=1).values.mean(dim=1)
+
+    # Symmetric Chamfer per (batch, substructure): (B, 4)
+    per_sub = (nn_p2t + nn_t2p).reshape(B, n_sub)
+
+    # Sum over 4 substructures, mean over batch
+    return per_sub.sum(dim=1).mean()
+
+
+def kl_divergence(mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
+    """KL divergence KL(N(mu, diag(exp(logvar))) || N(0, I)).
+
+    Args:
+        mu: Mean tensor of shape ``(B, D)``.
+        logvar: Log-variance tensor of shape ``(B, D)``.
+
+    Returns:
+        Scalar mean KL divergence averaged over the batch.
+    """
+    # -0.5 * sum(1 + logvar - mu^2 - exp(logvar))
+    kl = -0.5 * (1.0 + logvar - mu.pow(2) - logvar.exp()).sum(dim=-1)
+    return kl.mean()
+
+
+def emd_loss(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    eps: float = 0.05,
+    n_iters: int = 100,
+) -> torch.Tensor:
+    """Earth Mover's Distance via entropy-regularised Sinkhorn OT.
+
+    Uses the Sinkhorn algorithm in log-space for numerical stability.  The
+    regularisation parameter ``eps`` trades accuracy for smoothness:
+    smaller values approach the true EMD but require more iterations and
+    may be less stable.
+
+    Computational cost scales as O(B * P * Q) memory and O(n_iters * B *
+    P * Q) FLOPs — consider subsampling large point clouds before calling
+    this function.
+
+    Args:
+        pred: Float tensor of shape ``(B, P, 3)``.
+        target: Float tensor of shape ``(B, Q, 3)``.
+        eps: Entropy regularisation strength. Defaults to 0.05.
+        n_iters: Number of Sinkhorn iterations. Defaults to 100.
+
+    Returns:
+        Scalar mean transport cost averaged over the batch.
+    """
+    B, P, _ = pred.shape
+    Q = target.shape[1]
+
+    # Pairwise squared Euclidean cost matrix (B, P, Q)
+    pred_sq = (pred**2).sum(dim=-1, keepdim=True)  # (B, P, 1)
+    tgt_sq = (target**2).sum(dim=-1, keepdim=True)  # (B, Q, 1)
+    cross = torch.bmm(pred, target.transpose(1, 2))  # (B, P, Q)
+    cost = (pred_sq + tgt_sq.transpose(1, 2) - 2.0 * cross).clamp(min=0.0)
+
+    # Uniform marginals in log-space
+    log_mu = torch.full(
+        (B, P), -torch.log(torch.tensor(float(P))), device=pred.device, dtype=pred.dtype
+    )
+    log_nu = torch.full(
+        (B, Q), -torch.log(torch.tensor(float(Q))), device=pred.device, dtype=pred.dtype
+    )
+
+    # Log-kernel: K[b, i, j] = -cost[b, i, j] / eps
+    K = -cost / eps  # (B, P, Q)
+
+    # Sinkhorn iterations (log-domain)
+    log_u = torch.zeros_like(log_mu)  # (B, P)
+    log_v = torch.zeros_like(log_nu)  # (B, Q)
+    for _ in range(n_iters):
+        log_u = log_mu - torch.logsumexp(K + log_v.unsqueeze(1), dim=2)
+        log_v = log_nu - torch.logsumexp(K + log_u.unsqueeze(2), dim=1)
+
+    # Transport plan and expected cost
+    log_T = K + log_u.unsqueeze(2) + log_v.unsqueeze(1)  # (B, P, Q)
+    transport_cost = (log_T.exp() * cost).sum(dim=(1, 2))  # (B,)
+    return transport_cost.mean()
+
+
+def density_aware_chamfer_distance(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    alpha: float = 0.10,  # This is set based on the scale of the point cloud
+) -> torch.Tensor:
+    """Density-aware Chamfer distance between two point clouds.
+
+    Penalizes uneven distributions by weighting the distance with the inverse
+    frequency of the nearest-neighbor assignments. Based on Wu et al. (2021):
+    https://github.com/wutong16/Density_aware_Chamfer_Distance
+
+    Args:
+        pred: Float tensor of shape ``(B, P, 3)``.
+        target: Float tensor of shape ``(B, Q, 3)``.
+        alpha: Temperature parameter for exponential distance scaling.
+            Defaults to 1000.0 (standard for unit-scaled point clouds).
+
+    Returns:
+        Scalar mean DCD averaged over the batch.
+    """
+    B, P, _ = pred.shape
+    Q = target.shape[1]
+
+    # 1. Pairwise squared distances: (B, P, Q)
+    pred_sq = (pred**2).sum(dim=-1, keepdim=True)  # (B, P, 1)
+    tgt_sq = (target**2).sum(dim=-1, keepdim=True)  # (B, Q, 1)
+    cross = torch.bmm(pred, target.transpose(1, 2))  # (B, P, Q)
+    dist2 = (pred_sq + tgt_sq.transpose(1, 2) - 2.0 * cross).clamp(min=0.0)
+
+    # 2. Nearest-neighbour distances and indices
+    min_dist_p2t, idx_p2t = dist2.min(dim=2)  # (B, P)
+    min_dist_t2p, idx_t2p = dist2.min(dim=1)  # (B, Q)
+
+    # 3. Calculate frequencies (n_y and n_x) in a vectorized manner
+    # n_y: number of points in `pred` mapping to each `target` point
+    ones_p = torch.ones_like(idx_p2t, dtype=pred.dtype)
+    counts_t = torch.zeros(B, Q, dtype=pred.dtype, device=pred.device)
+    counts_t.scatter_add_(1, idx_p2t, ones_p)
+
+    # n_x: number of points in `target` mapping to each `pred` point
+    ones_q = torch.ones_like(idx_t2p, dtype=pred.dtype)
+    counts_p = torch.zeros(B, P, dtype=pred.dtype, device=pred.device)
+    counts_p.scatter_add_(1, idx_t2p, ones_q)
+
+    # Gather the mapping frequencies for each point's specific nearest neighbour
+    n_y = torch.gather(counts_t, 1, idx_p2t).clamp(min=1.0)  # (B, P)
+    n_x = torch.gather(counts_p, 1, idx_t2p).clamp(min=1.0)  # (B, Q)
+
+    # 4. Compute density-aware weighting terms
+    term_p2t = 1.0 - (1.0 / n_y) * torch.exp(-alpha * min_dist_p2t)
+    term_t2p = 1.0 - (1.0 / n_x) * torch.exp(-alpha * min_dist_t2p)
+
+    # 5. Sum the directions, and average over the batch
+    return (term_p2t.mean(dim=1) + term_t2p.mean(dim=1)).mean()
+
+
+def vae_loss(
+    coarse: torch.Tensor,
+    dense: torch.Tensor,
+    target: torch.Tensor,
+    mu: torch.Tensor,
+    logvar: torch.Tensor,
+    alpha: float = 1.0,
+    kl_weight: float = 1.0,
+) -> torch.Tensor:
+    """Per-substructure VAE loss: coarse + dense reconstruction + KL divergence.
+
+    Loss formula::
+
+        L_recon = Σᵢ[ chamfer(coarse_i, target_i)
+                       + alpha · chamfer(dense_i, target_i) ]
+        L = L_recon + kl_weight · KL(q(z|x) ‖ p(z))
+
+    where the sum is over the 4 anatomical substructures.
+
+    Args:
+        coarse: Per-substructure coarse point cloud of shape ``(B, 4, m, 3)``.
+        dense: Per-substructure dense point cloud of shape ``(B, 4, m*16, 3)``.
+        target: Per-substructure ground-truth of shape ``(B, 4, P, 3)``.
+        mu: Encoder mean of shape ``(B, D)``.
+        logvar: Encoder log-variance of shape ``(B, D)``.
+        alpha: Weight for the dense reconstruction term. Defaults to 1.0.
+        kl_weight: Scalar weight applied to the KL term. Set to 0 to compute
+            reconstruction loss only. Defaults to 1.0.
+
+    Returns:
+        Scalar combined loss.
+    """
+    recon_coarse = substructure_chamfer(coarse, target)
+    recon_dense = substructure_chamfer(dense, target)
+    recon_loss = recon_coarse + alpha * recon_dense
+    kl = kl_divergence(mu, logvar)
+    return recon_loss + kl_weight * kl

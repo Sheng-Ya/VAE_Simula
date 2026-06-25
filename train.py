@@ -1,0 +1,431 @@
+"""Training script for the PointVAE on UK Biobank cardiac point cloud data.
+
+Orchestrates data loading, forward/backward passes, optimiser stepping,
+metric logging, and model checkpointing.
+
+Usage (standalone)::
+
+    python train.py
+
+Importable API::
+
+    from train import Trainer
+    from utils.helpers import plot_losses
+    from configs.train_config import TrainConfig
+    cfg = TrainConfig(data_dir="data/", n_epochs=100)
+    trainer = Trainer(cfg)
+    trainer.train()
+
+
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from datetime import datetime
+from pathlib import Path
+from typing import List, TypedDict
+
+import torch
+import torch.optim as optim
+from torch.optim.lr_scheduler import ReduceLROnPlateau
+from torch.utils.data import DataLoader
+from tqdm import tqdm
+
+from configs.train_config import TrainConfig
+from datasets.point_cloud_dataset import PointCloudDataset
+from models import (
+    CyclicalSchedule,
+    LinearSchedule,
+    PointVAE,
+)
+from models.loss import (
+    chamfer_distance,
+    density_aware_chamfer_distance,
+    emd_loss,
+    kl_divergence,
+)
+from utils.helpers import plot_losses, split_by_substructure
+from utils.structures import TrainingHistory
+
+# ---------------------------------------------------------------------------
+# Trainer
+# ---------------------------------------------------------------------------
+
+
+class Trainer:
+    """Manages the full training lifecycle for PointVAE.
+
+    Args:
+        config: A :class:`TrainConfig` instance.
+    """
+
+    def __init__(self, config: TrainConfig) -> None:
+        self.config = config
+        torch.manual_seed(config.seed)
+
+        if config.device == "mps":
+            if not torch.backends.mps.is_available():
+                self.device = torch.device("cpu")
+                print(
+                    "Warning: MPS device requested but not available. Falling back to CPU."
+                )
+            else:
+                self.device = torch.device("mps")
+        else:
+            self.device = torch.device(config.device)
+        self.checkpoint_dir = Path(config.checkpoint_dir) / datetime.now().strftime(
+            "%Y-%m-%d_%H%M"
+        )
+        self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
+
+        # Dataset and loaders
+        dataset = PointCloudDataset(
+            data_dir=config.data_dir,
+            length=config.dataset_length,
+            seed=config.seed,
+        )
+        n_val = max(1, len(dataset) // 10)
+        n_train = len(dataset) - n_val
+        train_ds, val_ds = torch.utils.data.random_split(
+            dataset,
+            [n_train, n_val],
+            generator=torch.Generator().manual_seed(config.seed),
+        )
+        n_workers = 10
+        self.train_loader = DataLoader(
+            train_ds,
+            batch_size=config.batch_size,
+            shuffle=True,
+            num_workers=n_workers,
+            persistent_workers=True,
+        )
+        self.val_loader = DataLoader(
+            val_ds,
+            batch_size=config.batch_size,
+            shuffle=False,
+            num_workers=n_workers,
+            persistent_workers=True,
+        )
+
+        # Infer n_points from first sample
+        n_points = dataset[0][0].shape[-1]
+
+        # Model, optimiser, LR scheduler
+        self.model = PointVAE(
+            n_points=n_points,
+            latent_dim=config.latent_dim,
+            m=config.m,
+        ).to(self.device)
+        enc_lr = config.lr_encoder if config.lr_encoder is not None else config.lr
+        dec_lr = config.lr_decoder if config.lr_decoder is not None else config.lr
+        self.optimizer = optim.AdamW(
+            [
+                {"params": self.model.encoder.parameters(), "lr": enc_lr},
+                {"params": self.model.decoder.parameters(), "lr": dec_lr},
+            ]
+        )
+
+        self.scheduler = ReduceLROnPlateau(
+            self.optimizer,
+            mode="min",
+            factor=config.lr_factor,
+            patience=config.lr_patience,
+        )
+
+        # Annealing schedules
+        self._alpha_sched = LinearSchedule(
+            alpha_start=config.alpha_start,
+            alpha_end=config.alpha_end,
+            warmup_steps=config.alpha_warmup,
+        )
+        self._beta_sched = CyclicalSchedule(
+            beta_max=config.beta_max,
+            cycle_steps=config.cycle_steps,
+        )
+
+        # Select reconstruction function based on config
+        if config.recon_loss == "chamfer":
+            self._recon_fn = chamfer_distance
+        elif config.recon_loss == "density_aware_chamfer":
+            self._recon_fn = lambda p, t: density_aware_chamfer_distance(
+                p, t, alpha=config.dcd_alpha
+            )
+        elif config.recon_loss == "emd":
+            self._recon_fn = lambda p, t: emd_loss(
+                p, t, eps=config.emd_eps, n_iters=config.emd_n_iters
+            )
+        else:
+            raise ValueError(
+                f"Invalid recon_loss: {config.recon_loss}. Must be one of "
+                f"'chamfer', 'density_aware_chamfer', or 'emd'."
+            )
+
+        self._best_val_loss: float = float("inf")
+        self._best_epoch: int = -1
+
+    def train(self) -> TrainingHistory:
+        """Run the full training loop for ``config.n_epochs`` epochs.
+
+        Returns:
+            :class:`TrainingHistory` with per-epoch loss components.
+        """
+        history: TrainingHistory = {
+            "train_epochs": [],
+            "train_recon": [],
+            "train_kl": [],
+            "train_loss": [],
+            "val_epochs": [],
+            "val_recon": [],
+            "val_kl": [],
+            "val_loss": [],
+        }
+
+        pbar = tqdm(range(self.config.n_epochs), desc="Training")
+
+        for epoch in pbar:
+            alpha = self._alpha_sched.get(epoch)
+            beta = self._beta_sched.get(epoch)
+            train_recon, train_kl, train_loss = self.train_epoch(epoch)
+            val_recon, val_kl, val_loss = self.val_epoch(epoch)
+
+            history["train_epochs"].append(epoch + 1)
+            history["train_recon"].append(train_recon)
+            history["train_kl"].append(train_kl)
+            history["train_loss"].append(train_loss)
+            history["val_epochs"].append(epoch + 1)
+            history["val_recon"].append(val_recon)
+            history["val_kl"].append(val_kl)
+            history["val_loss"].append(val_loss)
+
+            if self.config.log_losses:
+                self._log_epoch_tsv(
+                    epoch + 1,
+                    alpha,
+                    beta,
+                    train_recon,
+                    train_kl,
+                    train_loss,
+                    val_recon,
+                    val_kl,
+                    val_loss,
+                )
+
+            is_best = val_loss < self._best_val_loss
+            if is_best:
+                self._best_val_loss = val_loss
+                self._best_epoch = epoch
+
+            save_epoch_file = (epoch + 1) % self.config.log_every == 0
+
+            if is_best or save_epoch_file:
+                self.save_checkpoint(epoch, val_loss, save_epoch_file, is_best=is_best)
+
+            pbar.set_postfix(train=f"{train_loss:.4f}", val=f"{val_loss:.4f}")
+
+            self.scheduler.step(val_loss)
+
+        best_idx = self._best_epoch
+        print(
+            f"\nBest epoch: {best_idx + 1} | "
+            f"train_loss={history['train_loss'][best_idx]:.4f} | "
+            f"val_loss={history['val_loss'][best_idx]:.4f}"
+        )
+
+        return history
+
+    def _compute_loss(
+        self, ed: torch.Tensor, es: torch.Tensor, alpha: float, beta: float
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Forward pass and objective computation for a single batch.
+
+        Returns ``(recon, kl, loss)`` as unscaled tensors.
+        """
+        coarse, dense, mu, logvar = self.model(ed)
+
+        targets = []
+        for label in [1.0, 2.0, 3.0, 4.0]:
+            batch_pts = [es[b, :3, es[b, 3, :] == label].T for b in range(es.shape[0])]
+            targets.append(torch.stack(batch_pts, dim=0))
+
+        recon = torch.tensor(0.0, device=self.device)
+        for i in range(4):
+            recon += self._recon_fn(coarse[:, i, :, :], targets[i])
+            recon += alpha * self._recon_fn(dense[:, i, :, :], targets[i])
+
+        kl = kl_divergence(mu, logvar)
+        loss = recon + beta * kl
+        return recon, kl, loss
+
+    def train_epoch(self, epoch: int) -> tuple[float, float, float]:
+        """Run one training epoch and return (recon, kl, total) losses."""
+        self.model.train()
+        total_recon = 0.0
+        total_kl = 0.0
+        total_loss = 0.0
+        n_batches = 0
+
+        alpha = self._alpha_sched.get(epoch)
+        beta = self._beta_sched.get(epoch)
+
+        for ed, es in self.train_loader:
+            ed = ed.to(self.device)
+            es = es.to(self.device)
+
+            recon, kl, loss = self._compute_loss(ed, es, alpha, beta)
+
+            self.optimizer.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
+            self.optimizer.step()
+
+            total_recon += recon.item()
+            total_kl += kl.item()
+            total_loss += loss.item()
+            n_batches += 1
+
+        avg_recon = total_recon / max(n_batches, 1)
+        avg_kl = total_kl / max(n_batches, 1)
+        avg_loss = total_loss / max(n_batches, 1)
+        return avg_recon, avg_kl, avg_loss
+
+    def val_epoch(self, epoch: int) -> tuple[float, float, float]:
+        """Run one validation epoch and return (recon, kl, total) losses."""
+        self.model.eval()
+        total_recon = 0.0
+        total_kl = 0.0
+        total_loss = 0.0
+        n_batches = 0
+
+        alpha = self._alpha_sched.get(epoch)
+        beta = self._beta_sched.get(epoch)
+
+        with torch.no_grad():
+            for ed, es in self.val_loader:
+                ed = ed.to(self.device)
+                es = es.to(self.device)
+
+                recon, kl, loss = self._compute_loss(ed, es, alpha, beta)
+
+                total_recon += recon.item()
+                total_kl += kl.item()
+                total_loss += loss.item()
+                n_batches += 1
+
+        avg_recon = total_recon / max(n_batches, 1)
+        avg_kl = total_kl / max(n_batches, 1)
+        avg_loss = total_loss / max(n_batches, 1)
+        return avg_recon, avg_kl, avg_loss
+
+    def save_checkpoint(
+        self,
+        epoch: int,
+        val_loss: float,
+        save_epoch_file=True,
+        is_best: bool = False,
+    ) -> None:
+        """Save a checkpoint dynamically.
+
+        Saves an epoch-specific checkpoint file only if save_epoch_file is True.
+        Saves directly to best.pt if is_best is True.
+        """
+        state = {
+            "epoch": epoch,
+            "model_state_dict": self.model.state_dict(),
+            "optimizer_state_dict": self.optimizer.state_dict(),
+            "val_loss": val_loss,
+            "config": dataclasses.asdict(self.config),
+        }
+
+        # 1. Save regular log interval checkpoint if requested
+        if save_epoch_file:
+            ckpt_path = self.checkpoint_dir / f"checkpoint_epoch_{epoch}.pt"
+            torch.save(state, ckpt_path)
+
+        # 2. Save directly to best.pt if it's the top-performing epoch
+        if is_best:
+            best_path = self.checkpoint_dir / "best.pt"
+            torch.save(state, best_path)
+
+    def _log_epoch_tsv(
+        self,
+        epoch: int,
+        alpha: float,
+        beta: float,
+        train_recon: float,
+        train_kl: float,
+        train_loss: float,
+        val_recon: float,
+        val_kl: float,
+        val_loss: float,
+    ) -> None:
+        """Append one row of per-epoch loss metrics to ``losses.tsv``.
+
+        Writes the header on the first call, then appends one row per epoch.
+        The file is opened and closed on each write so that data is preserved
+        even if the training process is interrupted.
+        """
+        tsv_path = self.checkpoint_dir / "losses.tsv"
+        write_header = not tsv_path.exists()
+        with open(tsv_path, "a") as f:
+            if write_header:
+                f.write(
+                    "\t".join(
+                        [
+                            "epoch",
+                            "alpha",
+                            "beta",
+                            "train_recon",
+                            "train_kl",
+                            "train_loss",
+                            "val_recon",
+                            "val_kl",
+                            "val_loss",
+                        ]
+                    )
+                    + "\n"
+                )
+            f.write(
+                "\t".join(
+                    [
+                        str(epoch),
+                        f"{alpha:.3f}",
+                        str(beta),
+                        f"{train_recon:.4f}",
+                        f"{train_kl:.4f}",
+                        f"{train_loss:.4f}",
+                        f"{val_recon:.4f}",
+                        f"{val_kl:.4f}",
+                        f"{val_loss:.4f}",
+                    ]
+                )
+                + "\n"
+            )
+
+
+def main() -> None:
+    """Run training using training configuration file."""
+    config = TrainConfig(
+        device="mps",
+        n_epochs=100,
+        # lr=1e-3,
+        lr_encoder=1e-4,
+        lr_decoder=1e-3,
+        dataset_length=4096,
+        alpha_warmup=40,
+        alpha_start=0.0,
+        beta_max=0.01,
+        cycle_steps=25,
+        recon_loss="density_aware_chamfer",
+    )
+    trainer = Trainer(config)
+    print("Starting training...")
+    history = trainer.train()
+    print("Training complete.")
+
+    save_path = trainer.checkpoint_dir / "loss_curves.png"
+    plot_losses(history, save_path=save_path)
+
+
+if __name__ == "__main__":
+    main()

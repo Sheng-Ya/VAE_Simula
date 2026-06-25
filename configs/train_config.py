@@ -1,0 +1,89 @@
+"""Training configuration dataclass for PointVAE.
+
+Centralises all hyper-parameters and I/O paths for a training run so
+they can be imported by both ``train.py`` and any downstream tooling.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from pathlib import Path
+
+# ---------------------------------------------------------------------------
+# Defaults (resolved relative to project root)
+# ---------------------------------------------------------------------------
+
+_PROJECT_ROOT: Path = Path(__file__).parent.parent
+_DEFAULT_DATA_DIR: str = str(_PROJECT_ROOT / "data")
+_DEFAULT_CHECKPOINT_DIR: str = str(_PROJECT_ROOT / "checkpoints")
+
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class TrainConfig:
+    """Hyper-parameters and I/O paths for a PointVAE training run.
+
+    Args:
+        data_dir: Path to the directory containing the atlas HDF5 file.
+        checkpoint_dir: Directory where checkpoints are saved.
+        n_epochs: Number of training epochs.
+        batch_size: Mini-batch size.
+        lr: Adam learning rate (used when ``lr_encoder`` and ``lr_decoder``
+            are not specified).
+        lr_encoder: Encoder learning rate. Falls back to ``lr`` if unset.
+        lr_decoder: Decoder learning rate. Falls back to ``lr`` if unset.
+        m: Number of coarse decoder patches per substructure.
+        latent_dim: Latent space dimensionality.
+        n_sub_points: Points sampled per substructure for the loss target.
+            Must be ≤ 78 (RVFW size in UK Biobank atlas).
+        alpha_start: Initial α value for the linear reconstruction schedule.
+        alpha_end: Final α value for the linear reconstruction schedule.
+        alpha_warmup: Steps over which α ramps from ``alpha_start`` to ``alpha_end``.
+        cycle_steps: Steps per β (KL weight) cycle.
+        beta_max: Peak β value.
+        dcd_alpha: Temperature parameter for density-aware Chamfer distance.
+        recon_loss: Reconstruction loss function. One of ``"chamfer"``,
+            ``"density_aware_chamfer"``, or ``"emd"``.
+            Defaults to ``"density_aware_chamfer"``.
+        emd_eps: Entropy regularisation strength for EMD loss
+            (only used when ``recon_loss="emd"``).
+        emd_n_iters: Number of Sinkhorn iterations for EMD loss
+            (only used when ``recon_loss="emd"``).
+        dataset_length: Number of samples per epoch.
+        seed: Random seed for the dataset and torch RNG.
+        device: PyTorch device string (e.g. ``"cpu"``, ``"cuda"``).
+        log_every: Print metrics every this many epochs.
+        log_losses: Whether to stream loss metrics to a TSV file in the
+            checkpoint directory.
+    """
+
+    data_dir: str = _DEFAULT_DATA_DIR
+    checkpoint_dir: str = _DEFAULT_CHECKPOINT_DIR
+    n_epochs: int = 100
+    batch_size: int = 32
+    lr: float = 1e-3
+    lr_encoder: float | None = None
+    lr_decoder: float | None = None
+    lr_patience: int = 10
+    lr_factor: float = 0.5
+    m: int = 256
+    latent_dim: int = 16
+    n_sub_points: int = 64
+    alpha_start: float = 0.0
+    alpha_end: float = 1.0
+    alpha_warmup: int = 40
+    cycle_steps: int = 25
+    beta_max: float = 0.2
+    dcd_alpha: float = 0.10
+    recon_loss: str = "density_aware_chamfer"
+    emd_eps: float = 0.05
+    emd_n_iters: int = 100
+    dataset_length: int = 4000
+    seed: int = 0
+    device: str = "cpu"
+    log_every: int = 10
+    log_losses: bool = True

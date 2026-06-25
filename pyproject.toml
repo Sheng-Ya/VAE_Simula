@@ -1,0 +1,30 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--tb=short"
+
+[tool.coverage.run]
+source = ["datasets", "models", "utils"]
+omit = ["tests/*"]
+
+[project]
+name = "ukb-shape-vae"
+version = "0.1.0"
+description = "Encoder-decoder for mesh- or point-cloud-based shape analysis trained on UK Biobank RVLV atlas data"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "h5py>=3.16.0",
+    "matplotlib>=3.10.8",
+    "numpy>=2.4.4",
+    "pandas>=3.0.2",
+    "scikit-learn>=1.8.0",
+    "torch>=2.11.0",
+    "torch-geometric>=2.7.0",
+    "torchvision>=0.26.0",
+    "ukb-atlas>=1.3.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest-cov>=7.1.0",
+]

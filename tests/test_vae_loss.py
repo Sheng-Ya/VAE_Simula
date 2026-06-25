@@ -1,0 +1,275 @@
+"""Tests for the VAE loss function and PointVAE model.
+
+Covers:
+- ``substructure_chamfer``: per-substructure Chamfer loss ``(B, 4, P, 3)``.
+- ``vae_loss``: per-substructure reconstruction (coarse + alpha*dense) + KL.
+- ``emd_loss``: Sinkhorn Earth Mover's Distance standalone function.
+- ``PointVAE``: full forward pass shapes and gradient flow.
+"""
+
+from __future__ import annotations
+
+import pytest
+import torch
+
+from models.loss import emd_loss, substructure_chamfer, vae_loss
+from models.vae import PointVAE
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+N_SUBSTRUCTURES: int = 4
+N_POINTS: int = 5660   # total encoder input points (B, 4, N_POINTS)
+P_SUB: int = 64        # per-substructure target points (small for speed)
+LATENT_DIM: int = 16
+M: int = 16            # small m for speed
+BATCH: int = 2
+
+
+# ---------------------------------------------------------------------------
+# substructure_chamfer: unit tests
+# ---------------------------------------------------------------------------
+
+
+class TestSubstructureChamfer:
+    """substructure_chamfer(pred, target) where both have shape (B, 4, P, 3)."""
+
+    @pytest.fixture
+    def clouds(self):
+        pred = torch.randn(BATCH, N_SUBSTRUCTURES, P_SUB, 3)
+        target = torch.randn(BATCH, N_SUBSTRUCTURES, P_SUB, 3)
+        return pred, target
+
+    def test_returns_scalar(self, clouds) -> None:
+        assert substructure_chamfer(*clouds).ndim == 0
+
+    def test_returns_float32(self, clouds) -> None:
+        assert substructure_chamfer(*clouds).dtype == torch.float32
+
+    def test_non_negative(self, clouds) -> None:
+        assert substructure_chamfer(*clouds).item() >= 0.0
+
+    def test_identical_clouds_near_zero(self) -> None:
+        pts = torch.randn(BATCH, N_SUBSTRUCTURES, P_SUB, 3)
+        assert substructure_chamfer(pts, pts).item() < 1e-5
+
+    def test_gradients_flow(self) -> None:
+        pred = torch.randn(BATCH, N_SUBSTRUCTURES, P_SUB, 3, requires_grad=True)
+        target = torch.randn(BATCH, N_SUBSTRUCTURES, P_SUB, 3)
+        substructure_chamfer(pred, target).backward()
+        assert pred.grad is not None
+
+    def test_larger_offset_gives_larger_loss(self) -> None:
+        pts = torch.randn(BATCH, N_SUBSTRUCTURES, P_SUB, 3)
+        near = pts + 0.01
+        far = pts + 10.0
+        assert substructure_chamfer(near, pts) < substructure_chamfer(far, pts)
+
+
+# ---------------------------------------------------------------------------
+# vae_loss: unit tests  (per-substructure signature)
+#
+# Signature: vae_loss(coarse, dense, target, mu, logvar,
+#                     alpha=1.0, kl_weight=1.0) -> scalar
+# Formula:   L_recon = sum_i[ chamfer(coarse_i, target_i)
+#                             + alpha * chamfer(dense_i, target_i) ]
+#            L = L_recon + kl_weight * KL(q||p)
+# ---------------------------------------------------------------------------
+
+
+class TestVaeLossShape:
+    """vae_loss must return a scalar given per-substructure inputs."""
+
+    @pytest.fixture
+    def dummy_inputs(self):
+        coarse = torch.randn(BATCH, N_SUBSTRUCTURES, M, 3)
+        dense = torch.randn(BATCH, N_SUBSTRUCTURES, M * 16, 3)
+        target = torch.randn(BATCH, N_SUBSTRUCTURES, P_SUB, 3)
+        mu = torch.zeros(BATCH, LATENT_DIM)
+        logvar = torch.zeros(BATCH, LATENT_DIM)
+        return coarse, dense, target, mu, logvar
+
+    def test_returns_scalar(self, dummy_inputs) -> None:
+        assert vae_loss(*dummy_inputs).ndim == 0
+
+    def test_returns_float32(self, dummy_inputs) -> None:
+        assert vae_loss(*dummy_inputs).dtype == torch.float32
+
+    def test_non_negative(self, dummy_inputs) -> None:
+        assert vae_loss(*dummy_inputs).item() >= 0.0
+
+
+class TestVaeLossKl:
+    """KL term is zero when mu=0 and logvar=0 (unit Gaussian posterior)."""
+
+    def _make_inputs(self, mu_val: float = 0.0):
+        coarse = torch.randn(BATCH, N_SUBSTRUCTURES, M, 3)
+        dense = torch.randn(BATCH, N_SUBSTRUCTURES, M * 16, 3)
+        target = torch.randn(BATCH, N_SUBSTRUCTURES, P_SUB, 3)
+        mu = torch.full((BATCH, LATENT_DIM), mu_val)
+        logvar = torch.zeros(BATCH, LATENT_DIM)
+        return coarse, dense, target, mu, logvar
+
+    def test_kl_zero_for_unit_gaussian(self) -> None:
+        """KL(N(0,1) || N(0,1)) = 0; kl_weight should make no difference."""
+        inputs = self._make_inputs(mu_val=0.0)
+        loss_with = vae_loss(*inputs, kl_weight=1.0)
+        loss_without = vae_loss(*inputs, kl_weight=0.0)
+        assert torch.isclose(loss_with, loss_without, atol=1e-5)
+
+    def test_kl_weight_scales_kl_term(self) -> None:
+        """Higher kl_weight must produce a higher or equal loss when KL > 0."""
+        inputs = self._make_inputs(mu_val=1.0)  # non-zero mu → KL > 0
+        loss_low = vae_loss(*inputs, kl_weight=0.0)
+        loss_high = vae_loss(*inputs, kl_weight=1.0)
+        assert loss_high.item() >= loss_low.item()
+
+
+class TestVaeLossAlpha:
+    """alpha controls the weight of the dense reconstruction term."""
+
+    def _make_inputs(self, dense_offset: float):
+        coarse = torch.zeros(BATCH, N_SUBSTRUCTURES, M, 3)
+        dense = torch.zeros(BATCH, N_SUBSTRUCTURES, M * 16, 3) + dense_offset
+        target = torch.zeros(BATCH, N_SUBSTRUCTURES, P_SUB, 3)
+        mu = torch.zeros(BATCH, LATENT_DIM)
+        logvar = torch.zeros(BATCH, LATENT_DIM)
+        return coarse, dense, target, mu, logvar
+
+    def test_alpha_zero_ignores_dense_term(self) -> None:
+        """alpha=0 should not count the dense Chamfer; alpha=1 should add it."""
+        inputs = self._make_inputs(dense_offset=100.0)
+        loss_no_dense = vae_loss(*inputs, alpha=0.0, kl_weight=0.0)
+        loss_yes_dense = vae_loss(*inputs, alpha=1.0, kl_weight=0.0)
+        assert loss_yes_dense.item() > loss_no_dense.item()
+
+    def test_higher_alpha_increases_loss_when_dense_bad(self) -> None:
+        inputs = self._make_inputs(dense_offset=10.0)
+        loss_low = vae_loss(*inputs, alpha=0.1, kl_weight=0.0)
+        loss_high = vae_loss(*inputs, alpha=5.0, kl_weight=0.0)
+        assert loss_high.item() > loss_low.item()
+
+
+class TestVaeLossGradient:
+    """Gradients must flow through vae_loss to coarse, dense, mu, and logvar."""
+
+    def test_gradients_flow(self) -> None:
+        coarse = torch.randn(BATCH, N_SUBSTRUCTURES, M, 3, requires_grad=True)
+        dense = torch.randn(BATCH, N_SUBSTRUCTURES, M * 16, 3, requires_grad=True)
+        target = torch.randn(BATCH, N_SUBSTRUCTURES, P_SUB, 3)
+        mu = torch.zeros(BATCH, LATENT_DIM, requires_grad=True)
+        logvar = torch.zeros(BATCH, LATENT_DIM, requires_grad=True)
+        vae_loss(coarse, dense, target, mu, logvar).backward()
+        assert coarse.grad is not None
+        assert dense.grad is not None
+        assert mu.grad is not None
+        assert logvar.grad is not None
+
+
+# ---------------------------------------------------------------------------
+# PointVAE: integration tests
+# ---------------------------------------------------------------------------
+
+
+class TestPointVAEForward:
+    """PointVAE.forward must return (coarse, dense, mu, logvar) with new shapes."""
+
+    @pytest.fixture(scope="class")
+    def vae(self) -> PointVAE:
+        return PointVAE(n_points=N_POINTS, latent_dim=LATENT_DIM, m=M)
+
+    @pytest.fixture(scope="class")
+    def outputs(self, vae: PointVAE):
+        x = torch.randn(BATCH, 4, N_POINTS)
+        with torch.no_grad():
+            return vae(x)
+
+    def test_returns_four_tensors(self, outputs) -> None:
+        assert len(outputs) == 4
+
+    def test_coarse_shape(self, outputs) -> None:
+        coarse, dense, mu, logvar = outputs
+        assert coarse.shape == (BATCH, N_SUBSTRUCTURES, M, 3)
+
+    def test_dense_shape(self, outputs) -> None:
+        coarse, dense, mu, logvar = outputs
+        assert dense.shape == (BATCH, N_SUBSTRUCTURES, M * 16, 3)
+
+    def test_mu_shape(self, outputs) -> None:
+        coarse, dense, mu, logvar = outputs
+        assert mu.shape == (BATCH, LATENT_DIM)
+
+    def test_logvar_shape(self, outputs) -> None:
+        coarse, dense, mu, logvar = outputs
+        assert logvar.shape == (BATCH, LATENT_DIM)
+
+    def test_no_nan(self, outputs) -> None:
+        for t in outputs:
+            assert not torch.isnan(t).any()
+
+
+class TestPointVAEGradients:
+    def test_end_to_end_gradient_flow(self) -> None:
+        vae = PointVAE(n_points=N_POINTS, latent_dim=LATENT_DIM, m=M)
+        x = torch.randn(BATCH, 4, N_POINTS)
+        target = torch.randn(BATCH, N_SUBSTRUCTURES, P_SUB, 3)
+        coarse, dense, mu, logvar = vae(x)
+        loss = vae_loss(coarse, dense, target, mu, logvar)
+        loss.backward()
+        for name, param in vae.named_parameters():
+            assert param.grad is not None, f"No gradient for {name}"
+
+
+# ---------------------------------------------------------------------------
+# emd_loss: unit tests
+# Use small point clouds (P=Q=64) to keep O(P*Q) Sinkhorn tractable.
+# ---------------------------------------------------------------------------
+
+EMD_P: int = 64  # small pred cloud for speed
+
+
+class TestEmdLossShape:
+    """emd_loss must return a scalar."""
+
+    @pytest.fixture
+    def clouds(self):
+        return torch.randn(BATCH, EMD_P, 3), torch.randn(BATCH, EMD_P, 3)
+
+    def test_returns_scalar(self, clouds) -> None:
+        assert emd_loss(*clouds).ndim == 0
+
+    def test_returns_float32(self, clouds) -> None:
+        assert emd_loss(*clouds).dtype == torch.float32
+
+    def test_non_negative(self, clouds) -> None:
+        assert emd_loss(*clouds).item() >= 0.0
+
+
+class TestEmdLossProperties:
+    """Geometric properties of EMD."""
+
+    def test_identical_clouds_near_zero(self) -> None:
+        # Regularised OT is not exactly zero for identical clouds—the
+        # entropy term spreads the transport plan—but should be small.
+        pts = torch.randn(2, EMD_P, 3)
+        assert emd_loss(pts, pts).item() < 0.02
+
+    def test_symmetric(self) -> None:
+        """EMD(pred, target) ≈ EMD(target, pred) for equal-sized clouds."""
+        a = torch.randn(2, EMD_P, 3)
+        b = torch.randn(2, EMD_P, 3)
+        # Sinkhorn alternating updates introduce minor asymmetry; use atol=1e-2.
+        assert torch.isclose(emd_loss(a, b), emd_loss(b, a), atol=1e-2)
+
+    def test_larger_offset_gives_larger_loss(self) -> None:
+        pts = torch.randn(2, EMD_P, 3)
+        near = pts + 0.01
+        far = pts + 10.0
+        assert emd_loss(near, pts).item() < emd_loss(far, pts).item()
+
+    def test_gradient_flows(self) -> None:
+        pred = torch.randn(2, EMD_P, 3, requires_grad=True)
+        target = torch.randn(2, EMD_P, 3)
+        emd_loss(pred, target).backward()
+        assert pred.grad is not None
