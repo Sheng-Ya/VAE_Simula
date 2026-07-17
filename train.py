@@ -183,7 +183,9 @@ class Trainer:
             "val_loss": [],
         }
 
-        pbar = tqdm(range(self.config.n_epochs), desc="Training")
+        # disable=None auto-hides the bar when output is not a terminal (e.g.
+        # captured to an HPC log file), but keeps it for interactive runs.
+        pbar = tqdm(range(self.config.n_epochs), desc="Training", disable=None)
 
         for epoch in pbar:
             alpha = self._alpha_sched.get(epoch)
