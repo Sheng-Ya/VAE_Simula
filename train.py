@@ -162,7 +162,9 @@ class Trainer:
             )
 
         self._best_val_loss: float = float("inf")
+        self._best_recon: float = float("inf")
         self._best_epoch: int = -1
+        self._epochs_no_improve: int = 0
 
     def train(self) -> TrainingHistory:
         """Run the full training loop for ``config.n_epochs`` epochs.
@@ -211,10 +213,18 @@ class Trainer:
                     val_loss,
                 )
 
-            is_best = val_loss < self._best_val_loss
+            # Select "best" by val_recon, and only once alpha has plateaued at
+            # alpha_end. During warmup a low alpha makes recon artificially
+            # small, so tracking it earlier would always pick an early,
+            # untrained epoch. This same signal drives early stopping.
+            monitoring = epoch >= self.config.alpha_warmup
+            is_best = monitoring and val_recon < self._best_recon
             if is_best:
-                self._best_val_loss = val_loss
+                self._best_recon = val_recon
                 self._best_epoch = epoch
+                self._epochs_no_improve = 0
+            elif monitoring:
+                self._epochs_no_improve += 1
 
             save_epoch_file = (epoch + 1) % self.config.log_every == 0
 
@@ -225,10 +235,28 @@ class Trainer:
 
             self.scheduler.step(val_loss)
 
-        best_idx = self._best_epoch
+            # Early stopping: once past min_epochs, stop if val_recon has not
+            # improved for `early_stopping_patience` monitored epochs.
+            if (
+                epoch + 1 >= self.config.min_epochs
+                and self._epochs_no_improve >= self.config.early_stopping_patience
+            ):
+                print(
+                    f"\nEarly stopping at epoch {epoch + 1}: no val_recon "
+                    f"improvement for {self._epochs_no_improve} epochs "
+                    f"(best epoch {self._best_epoch + 1}, val_recon "
+                    f"{self._best_recon:.4f})."
+                )
+                break
+
+        best_idx = (
+            self._best_epoch
+            if self._best_epoch >= 0
+            else len(history["val_loss"]) - 1
+        )
         print(
             f"\nBest epoch: {best_idx + 1} | "
-            f"train_loss={history['train_loss'][best_idx]:.4f} | "
+            f"val_recon={history['val_recon'][best_idx]:.4f} | "
             f"val_loss={history['val_loss'][best_idx]:.4f}"
         )
 
@@ -406,17 +434,21 @@ class Trainer:
 def main() -> None:
     """Run training using training configuration file."""
     config = TrainConfig(
-        device="mps",
+        device="cuda",
+        batch_size=16,  # 22 spilled into shared mem (allocator over-reserves); 16 stays in fast VRAM
         n_epochs=100,
         # lr=1e-3,
         lr_encoder=1e-4,
         lr_decoder=1e-3,
+        latent_dim=32,  # exp: widen bottleneck 16->32 for sharper reconstruction
         dataset_length=4096,
-        alpha_warmup=40,
+        alpha_warmup=20,  # exp: faster ramp (was 40) so it converges/iterates quicker
         alpha_start=0.0,
         beta_max=0.01,
         cycle_steps=25,
         recon_loss="density_aware_chamfer",
+        min_epochs=20,
+        early_stopping_patience=15,
     )
     trainer = Trainer(config)
     print("Starting training...")

@@ -28,3 +28,15 @@ dependencies = [
 dev = [
     "pytest-cov>=7.1.0",
 ]
+
+# Pull the CUDA 12.6 builds of torch/torchvision so training runs on the
+# local NVIDIA GPU. cu126 is the newest CUDA the installed driver (566.07,
+# max CUDA 12.7) supports; do not bump to cu128 without a driver update.
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu126" }
+torchvision = { index = "pytorch-cu126" }

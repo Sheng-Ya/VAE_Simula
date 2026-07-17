@@ -59,6 +59,9 @@ class TrainConfig:
         log_every: Print metrics every this many epochs.
         log_losses: Whether to stream loss metrics to a TSV file in the
             checkpoint directory.
+        min_epochs: Minimum epochs to train before early stopping may trigger.
+        early_stopping_patience: Stop if ``val_recon`` has not improved for this
+            many epochs (only counted once ``alpha`` has reached ``alpha_end``).
     """
 
     data_dir: str = _DEFAULT_DATA_DIR
@@ -87,3 +90,5 @@ class TrainConfig:
     device: str = "cpu"
     log_every: int = 10
     log_losses: bool = True
+    min_epochs: int = 20
+    early_stopping_patience: int = 15

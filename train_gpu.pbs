@@ -1,0 +1,42 @@
+#!/bin/bash
+# ============================================================================
+# Imperial RCS GPU training job for ukb-shape-vae (PBS Pro).
+#
+# One-time setup on the LOGIN node (has internet; compute nodes may not):
+#     curl -LsSf https://astral.sh/uv/install.sh | sh   # install uv (once)
+#     source $HOME/.local/bin/env                        # put uv on PATH
+#     cd ~/ukb-shape-vae
+#     uv sync                                            # builds .venv (cu126 torch + deps)
+#     mkdir -p logs
+#
+# Submit:   qsub train_gpu.pbs
+# Monitor:  qstat -u $USER        (S column: Q=queued, R=running)
+# Logs:     logs/   and   tail -f the .out file while running
+# ============================================================================
+
+#PBS -N ukb_vae_train
+#PBS -l select=1:ncpus=8:mem=32gb:ngpus=1:gpu_type=L40S
+#PBS -l walltime=04:00:00
+#PBS -o logs/
+#PBS -e logs/
+
+cd "$PBS_O_WORKDIR" || exit 1
+mkdir -p logs checkpoints
+
+echo "Job ID:   $PBS_JOBID"
+echo "Node:     $(hostname)"
+echo "Started:  $(date)"
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
+
+# Use the uv-built virtual environment created on the login node.
+# (Activating the venv directly needs no network on the compute node.)
+if [ ! -f .venv/bin/activate ]; then
+    echo "ERROR: .venv not found. Run 'uv sync' on the login node first." >&2
+    exit 1
+fi
+source .venv/bin/activate
+
+# -u = unbuffered, so tqdm/progress streams into the log as it happens.
+python -u train.py
+
+echo "Finished: $(date)"

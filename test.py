@@ -14,7 +14,12 @@ from utils.helpers import (
 )
 
 # device = torch.device("mps")
-device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+if torch.cuda.is_available():
+    device = torch.device("cuda")
+elif torch.backends.mps.is_available():
+    device = torch.device("mps")
+else:
+    device = torch.device("cpu")
 
 
 def get_nearest_neighbor_indices(
@@ -297,7 +302,7 @@ def plot_reconstruction(loader: DataLoader, model: PointVAE, save_dir: Path):
 def main():
     n_samples = 384
     data_dir = Path("data/")
-    checkpoint_dir = Path("checkpoints/2026-06-19_1116")
+    checkpoint_dir = Path("checkpoints/2026-07-16_2028")
     dataset = PointCloudDataset(data_dir=data_dir, length=n_samples, seed=42)
 
     calculate_baselines(dataset, batch_size=32)
