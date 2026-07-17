@@ -437,7 +437,7 @@ def main() -> None:
     """Run training using training configuration file."""
     config = TrainConfig(
         device="cuda",
-        batch_size=16,  # 22 spilled into shared mem (allocator over-reserves); 16 stays in fast VRAM
+        batch_size=64,  # HPC L40S (48GB): ~63% VRAM, big speedup. Use 16 on the 8GB laptop.
         n_epochs=100,
         # lr=1e-3,
         lr_encoder=1e-4,
