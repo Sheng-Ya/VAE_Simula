@@ -435,17 +435,27 @@ class Trainer:
 
 def main() -> None:
     """Run training using training configuration file."""
+    # Experiment #2: fix the diffuse / under-fit reconstruction. The prior run
+    # showed the fit is limited by the LOSS and the DECODER, not latent
+    # capacity (widening z 16->32 did not help), so this run fixes those.
+    # Full diagnosis: memory ``reconstruction-diagnosis``.
     config = TrainConfig(
         device="cuda",
         batch_size=64,  # HPC L40S (48GB): ~63% VRAM, big speedup. Use 16 on the 8GB laptop.
         n_epochs=100,
-        # lr=1e-3,
-        lr_encoder=1e-4,
+        # Encoder LR was 10x below the decoder (1e-4) -> under-trained encoder,
+        # weak latent code. Match the decoder so the latent is informative.
+        lr_encoder=1e-3,
         lr_decoder=1e-3,
-        latent_dim=32,  # exp: widen bottleneck 16->32 for sharper reconstruction
+        latent_dim=32,
+        m=128,  # was 256: dense output 4096->2048 pts/substructure. GT counts are
+        # 78-2358, so 4096 grossly over-generated (blur + high metric floor).
         dataset_length=4096,
-        alpha_warmup=20,  # exp: faster ramp (was 40) so it converges/iterates quicker
+        alpha_warmup=20,
         alpha_start=0.0,
+        dcd_alpha=0.004,  # was 0.10: at mm-scale coords 0.10 saturates the DCD
+        # distance term beyond ~7mm (zero gradient on the ~15mm RV error).
+        # 0.004 keeps it active out to ~30mm -> the RV can now be learned.
         beta_max=0.01,
         cycle_steps=25,
         recon_loss="density_aware_chamfer",

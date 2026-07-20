@@ -45,7 +45,12 @@ class TrainConfig:
         alpha_warmup: Steps over which α ramps from ``alpha_start`` to ``alpha_end``.
         cycle_steps: Steps per β (KL weight) cycle.
         beta_max: Peak β value.
-        dcd_alpha: Temperature parameter for density-aware Chamfer distance.
+        dcd_alpha: Temperature for density-aware Chamfer distance, i.e. the
+            ``a`` in ``exp(-a * dist^2)``. Coordinates are in mm (heart span
+            ~100 mm), so this must be small: at the previous 0.10 the distance
+            term saturated to ~0 beyond ~7 mm, giving zero gradient on the
+            large (~15 mm) RV error and stalling the fit. 0.004 keeps the term
+            active out to ~30 mm. See memory ``reconstruction-diagnosis``.
         recon_loss: Reconstruction loss function. One of ``"chamfer"``,
             ``"density_aware_chamfer"``, or ``"emd"``.
             Defaults to ``"density_aware_chamfer"``.
@@ -81,7 +86,7 @@ class TrainConfig:
     alpha_warmup: int = 40
     cycle_steps: int = 25
     beta_max: float = 0.2
-    dcd_alpha: float = 0.10
+    dcd_alpha: float = 0.004
     recon_loss: str = "density_aware_chamfer"
     emd_eps: float = 0.05
     emd_n_iters: int = 100
