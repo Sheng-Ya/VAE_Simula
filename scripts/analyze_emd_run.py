@@ -28,6 +28,7 @@ RADIUS = 5.0  # mm neighbourhood for local density
 RUNS = {
     "Chamfer best (Exp3)": "checkpoints/2026-07-21_1219_cached/best.pt",
     "EMD fine-tune": "T:/ukb-shape-vae/checkpoints/2026-07-21_1359_emd_finetune/best.pt",
+    "DWC fine-tune": "T:/ukb-shape-vae/checkpoints/2026-07-21_1720_dwc_finetune/best.pt",
 }
 
 
