@@ -83,6 +83,27 @@ class TestItemShape:
         assert es.dtype == torch.float32
 
 
+class TestCache:
+    """cache=True must be a transparent speed optimisation: identical output."""
+
+    def test_cached_matches_uncached(self):
+        """Cached tensors are bit-identical to freshly generated ones."""
+        raw = PointCloudDataset(DATA_DIR, length=DATASET_LENGTH, seed=0, cache=False)
+        cached = PointCloudDataset(DATA_DIR, length=DATASET_LENGTH, seed=0, cache=True)
+        for i in range(len(raw)):
+            r_ed, r_es = raw[i]
+            c_ed, c_es = cached[i]
+            assert torch.equal(r_ed, c_ed)
+            assert torch.equal(r_es, c_es)
+
+    def test_cache_populated_only_when_enabled(self):
+        """cache=True fills the store; cache=False leaves it None."""
+        cached = PointCloudDataset(DATA_DIR, length=DATASET_LENGTH, seed=0, cache=True)
+        assert cached._cache is not None and len(cached._cache) == DATASET_LENGTH
+        raw = PointCloudDataset(DATA_DIR, length=DATASET_LENGTH, seed=0, cache=False)
+        assert raw._cache is None
+
+
 # ---------------------------------------------------------------------------
 # Channel semantics tests
 # ---------------------------------------------------------------------------

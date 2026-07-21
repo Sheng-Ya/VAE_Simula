@@ -30,6 +30,8 @@ class TrainConfig:
     Args:
         data_dir: Path to the directory containing the atlas HDF5 file.
         checkpoint_dir: Directory where checkpoints are saved.
+        run_tag: Optional label appended to the timestamped checkpoint folder
+            name (e.g. ``2026-07-21_1530_cached``), to distinguish runs.
         n_epochs: Number of training epochs.
         batch_size: Mini-batch size.
         lr: Adam learning rate (used when ``lr_encoder`` and ``lr_decoder``
@@ -59,6 +61,9 @@ class TrainConfig:
         emd_n_iters: Number of Sinkhorn iterations for EMD loss
             (only used when ``recon_loss="emd"``).
         dataset_length: Number of samples per epoch.
+        cache: If True, precompute the whole dataset in memory once so epochs
+            after the first are near-instant (the atlas back-projection is the
+            CPU bottleneck). Identical results; see ``PointCloudDataset``.
         seed: Random seed for the dataset and torch RNG.
         device: PyTorch device string (e.g. ``"cpu"``, ``"cuda"``).
         log_every: Print metrics every this many epochs.
@@ -71,6 +76,7 @@ class TrainConfig:
 
     data_dir: str = _DEFAULT_DATA_DIR
     checkpoint_dir: str = _DEFAULT_CHECKPOINT_DIR
+    run_tag: str = ""
     n_epochs: int = 100
     batch_size: int = 32
     lr: float = 1e-3
@@ -91,6 +97,7 @@ class TrainConfig:
     emd_eps: float = 0.05
     emd_n_iters: int = 100
     dataset_length: int = 4000
+    cache: bool = False
     seed: int = 0
     device: str = "cpu"
     log_every: int = 10

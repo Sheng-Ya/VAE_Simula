@@ -74,16 +74,24 @@ class Trainer:
                 self.device = torch.device("mps")
         else:
             self.device = torch.device(config.device)
-        self.checkpoint_dir = Path(config.checkpoint_dir) / datetime.now().strftime(
-            "%Y-%m-%d_%H%M"
-        )
+        stamp = datetime.now().strftime("%Y-%m-%d_%H%M")
+        if config.run_tag:
+            stamp = f"{stamp}_{config.run_tag}"
+        self.checkpoint_dir = Path(config.checkpoint_dir) / stamp
         self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
         # Dataset and loaders
+        if config.cache:
+            print(
+                f"Precomputing {config.dataset_length}-sample dataset cache "
+                "(one-time, ~100s)...",
+                flush=True,
+            )
         dataset = PointCloudDataset(
             data_dir=config.data_dir,
             length=config.dataset_length,
             seed=config.seed,
+            cache=config.cache,
         )
         n_val = max(1, len(dataset) // 10)
         n_train = len(dataset) - n_val
@@ -92,20 +100,24 @@ class Trainer:
             [n_train, n_val],
             generator=torch.Generator().manual_seed(config.seed),
         )
-        n_workers = 10
+        # With caching, __getitem__ is a trivial in-memory lookup, so worker
+        # processes (and their fork/IPC/thread-oversubscription overhead) are
+        # unnecessary — run in the main process.
+        n_workers = 0 if config.cache else 10
+        loader_kwargs: dict = {"num_workers": n_workers}
+        if n_workers > 0:
+            loader_kwargs["persistent_workers"] = True
         self.train_loader = DataLoader(
             train_ds,
             batch_size=config.batch_size,
             shuffle=True,
-            num_workers=n_workers,
-            persistent_workers=True,
+            **loader_kwargs,
         )
         self.val_loader = DataLoader(
             val_ds,
             batch_size=config.batch_size,
             shuffle=False,
-            num_workers=n_workers,
-            persistent_workers=True,
+            **loader_kwargs,
         )
 
         # Infer n_points from first sample
@@ -451,6 +463,10 @@ def main() -> None:
         m=128,  # was 256: dense output 4096->2048 pts/substructure. GT counts are
         # 78-2358, so 4096 grossly over-generated (blur + high metric floor).
         dataset_length=4096,
+        cache=True,  # precompute dataset in RAM once (~100s) -> epochs near-instant
+                     # (~2h run -> ~15min). Identical results; deterministic gen.
+        run_tag="cached",  # labels the output folder (…_cached) so this run is easy
+                           # to A/B against the uncached Exp #3 run. Clear it later.
         alpha_warmup=20,
         alpha_start=0.0,
         dcd_alpha=0.004,  # (unused with recon_loss="chamfer"; kept for reference)

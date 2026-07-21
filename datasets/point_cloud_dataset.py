@@ -65,6 +65,9 @@ class PointCloudDataset(Dataset):
         n_points: If given, each phase tensor is randomly downsampled to this
             many points. Must be ≤ the number of structural points (~5660).
         seed: Optional integer seed for reproducible score sampling.
+        cache: If True, precompute and store all (ED, ES) pairs in memory at
+            init (~0.18 MB/sample) so later epochs skip regeneration. Safe
+            because generation is deterministic. Defaults to False.
 
     Raises:
         ValueError: If ``n_points`` exceeds the structural point count.
@@ -76,6 +79,7 @@ class PointCloudDataset(Dataset):
         length: int = 1000,
         n_points: int | None = None,
         seed: int | None = None,
+        cache: bool = False,
     ) -> None:
         data_dir = Path(data_dir)
 
@@ -101,6 +105,16 @@ class PointCloudDataset(Dataset):
         # Pre-sample score vectors: shape (length, n_modes).
         rng = np.random.default_rng(seed)
         self._scores: np.ndarray = rng.standard_normal((length, n_modes)) * self._stds
+
+        # Optional in-memory cache. ``_generate`` is a deterministic function of
+        # idx (fixed scores + deterministic atlas back-projection), so we can
+        # precompute every (ED, ES) pair once here (~25 ms each) and reuse it
+        # across all epochs instead of recomputing it length*n_epochs times.
+        # The optional random ``n_points`` downsample stays in __getitem__, so
+        # behaviour is identical. Costs ~0.18 MB/sample of RAM.
+        self._cache: list[tuple[torch.Tensor, torch.Tensor]] | None = None
+        if cache:
+            self._cache = [self._generate(i) for i in range(len(self._scores))]
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -190,6 +204,28 @@ class PointCloudDataset(Dataset):
     def __len__(self) -> int:
         return len(self._scores)
 
+    def _generate(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """Build the full structural (ED, ES) tensors for sample ``idx``.
+
+        Deterministic (depends only on the fixed pre-sampled score vector), so
+        its output is safe to cache. Does NOT apply the optional ``n_points``
+        downsample — that stays in :meth:`__getitem__` so it remains a fresh
+        random draw per call even when caching is enabled.
+        """
+        scores = self._scores[idx]
+        pts = atlas.generate_points(filename=self._atlas_path, score=scores)
+
+        ed_coords, _, _ = get_point_cloud(pts.ED)
+        es_coords, _, _ = get_point_cloud(pts.ES)
+
+        ed = self._build_tensor(
+            ed_coords, self._structural_mask, self._structural_labels
+        )
+        es = self._build_tensor(
+            es_coords, self._structural_mask, self._structural_labels
+        )
+        return ed, es
+
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
         """Generate and return the coupled (ED, ES) pair at position *idx*.
 
@@ -214,17 +250,9 @@ class PointCloudDataset(Dataset):
             raise IndexError(
                 f"Index {idx} out of range for dataset of length {len(self._scores)}."
             )
-        scores = self._scores[idx]
-        pts = atlas.generate_points(filename=self._atlas_path, score=scores)
 
-        ed_coords, _, _ = get_point_cloud(pts.ED)
-        es_coords, _, _ = get_point_cloud(pts.ES)
-
-        ed = self._build_tensor(
-            ed_coords, self._structural_mask, self._structural_labels
-        )
-        es = self._build_tensor(
-            es_coords, self._structural_mask, self._structural_labels
+        ed, es = (
+            self._cache[idx] if self._cache is not None else self._generate(idx)
         )
 
         if self._n_points is not None:

@@ -54,7 +54,9 @@ class TestTrainConfigDefaults:
         assert cfg.beta_max == pytest.approx(0.2)
 
     def test_dcd_alpha_default(self, cfg) -> None:
-        assert cfg.dcd_alpha == pytest.approx(0.10)
+        # 0.004 (not the 0.10 unit-scale library default): atlas coords are in
+        # mm, where 0.10 saturates DCD's distance term. See reconstruction notes.
+        assert cfg.dcd_alpha == pytest.approx(0.004)
 
     def test_dataset_length_default(self, cfg) -> None:
         assert cfg.dataset_length == 4000
