@@ -12,7 +12,13 @@ from __future__ import annotations
 import pytest
 import torch
 
-from models.loss import emd_loss, substructure_chamfer, vae_loss
+from models.loss import (
+    chamfer_distance,
+    density_weighted_chamfer_distance,
+    emd_loss,
+    substructure_chamfer,
+    vae_loss,
+)
 from models.vae import PointVAE
 
 # ---------------------------------------------------------------------------
@@ -65,6 +71,43 @@ class TestSubstructureChamfer:
         near = pts + 0.01
         far = pts + 10.0
         assert substructure_chamfer(near, pts) < substructure_chamfer(far, pts)
+
+
+class TestDensityWeightedChamfer:
+    """density_weighted_chamfer_distance(pred, target): (B, P, 3), (B, Q, 3)."""
+
+    def test_returns_nonneg_scalar(self) -> None:
+        pred = torch.randn(BATCH, P_SUB, 3)
+        target = torch.randn(BATCH, P_SUB, 3)
+        out = density_weighted_chamfer_distance(pred, target)
+        assert out.ndim == 0 and out.item() >= 0.0
+
+    def test_gradients_flow(self) -> None:
+        pred = torch.randn(BATCH, P_SUB, 3, requires_grad=True)
+        target = torch.randn(BATCH, P_SUB, 3)
+        density_weighted_chamfer_distance(pred, target).backward()
+        assert pred.grad is not None
+
+    def test_power_zero_reduces_to_plain_chamfer(self) -> None:
+        # power=0 -> uniform weights -> identical to symmetric Chamfer.
+        pred = torch.randn(BATCH, P_SUB, 3)
+        target = torch.randn(BATCH, 48, 3)
+        dwc = density_weighted_chamfer_distance(pred, target, power=0.0)
+        cd = chamfer_distance(pred, target)
+        assert torch.allclose(dwc, cd, atol=1e-5)
+
+    def test_upweights_sparse_point(self) -> None:
+        # Target: a tight dense cluster + one far, isolated (sparse) point.
+        # Pred covers only the cluster, so it misses the sparse outlier. The
+        # inverse-density weighting must penalise that miss MORE than a plain
+        # mean would (the outlier's error dominates once up-weighted).
+        cluster = torch.randn(1, 60, 3) * 0.1
+        outlier = torch.tensor([[[50.0, 0.0, 0.0]]])
+        target = torch.cat([cluster, outlier], dim=1)  # (1, 61, 3)
+        pred = cluster.clone()                          # covers cluster, not outlier
+        weighted = density_weighted_chamfer_distance(pred, target, radius=5.0, power=1.0)
+        plain = chamfer_distance(pred, target)
+        assert weighted.item() > plain.item()
 
 
 # ---------------------------------------------------------------------------

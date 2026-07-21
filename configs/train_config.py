@@ -58,8 +58,13 @@ class TrainConfig:
             large (~15 mm) RV error and stalling the fit. 0.004 keeps the term
             active out to ~30 mm. See memory ``reconstruction-diagnosis``.
         recon_loss: Reconstruction loss function. One of ``"chamfer"``,
-            ``"density_aware_chamfer"``, or ``"emd"``.
-            Defaults to ``"density_aware_chamfer"``.
+            ``"density_aware_chamfer"``, ``"density_weighted_chamfer"``, or
+            ``"emd"``. Defaults to ``"density_aware_chamfer"``.
+        dwc_radius: Neighbourhood radius (mm) for the local GT density estimate
+            in density-weighted Chamfer (only used when
+            ``recon_loss="density_weighted_chamfer"``).
+        dwc_power: Exponent on inverse GT density for density-weighted Chamfer.
+            1.0 = full inverse-density weighting, 0.0 = plain Chamfer.
         emd_eps: Entropy regularisation strength for EMD loss
             (only used when ``recon_loss="emd"``).
         emd_n_iters: Number of Sinkhorn iterations for EMD loss
@@ -99,6 +104,8 @@ class TrainConfig:
     beta_max: float = 0.2
     dcd_alpha: float = 0.004
     recon_loss: str = "density_aware_chamfer"
+    dwc_radius: float = 5.0
+    dwc_power: float = 1.0
     emd_eps: float = 0.05
     emd_n_iters: int = 100
     dataset_length: int = 4000

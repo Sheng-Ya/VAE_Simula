@@ -177,6 +177,64 @@ def emd_loss(
     return transport_cost.mean()
 
 
+def density_weighted_chamfer_distance(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    radius: float = 5.0,
+    power: float = 1.0,
+) -> torch.Tensor:
+    """Chamfer distance with the coverage term re-weighted by inverse GT density.
+
+    Plain Chamfer's coverage term (GT -> pred) is a *mean* over target points,
+    so densely-sampled regions (chamber-wall bulk) dominate the gradient and the
+    optimiser under-serves sparse/thin structures (the SVC / RV-outflow tube, the
+    thin RVFW). This up-weights each GT point by ``1 / density^power`` where
+    ``density`` is the number of GT neighbours within ``radius`` mm, so sparse
+    points contribute in proportion to the *area* they represent rather than
+    their point count. Weights are normalised to sum to 1 per cloud, so the term
+    stays on the same scale as a plain mean (β / α schedules unchanged). The
+    precision term (pred -> GT) is left as a plain mean.
+
+    Unlike DCD (:func:`density_aware_chamfer_distance`), whose distance term is
+    *bounded* (its gradient decays with distance, which caused the deflated
+    heart), this keeps plain Chamfer's distance-growing gradient and only changes
+    *where* the coverage budget is spent — targeting the sparse-region bias
+    directly, without EMD's global blur. See memory ``reconstruction-diagnosis``.
+
+    Args:
+        pred: Float tensor of shape ``(B, P, 3)``.
+        target: Float tensor of shape ``(B, Q, 3)``.
+        radius: Neighbourhood radius (mm) for the local GT density estimate.
+        power: Exponent on inverse density. ``1.0`` = full inverse-density
+            weighting; ``0.0`` reduces to plain Chamfer; ``0<power<1`` softens it.
+
+    Returns:
+        Scalar mean loss averaged over the batch.
+    """
+    # Pairwise squared distances pred<->target: (B, P, Q)
+    pred_sq = (pred**2).sum(dim=-1, keepdim=True)
+    tgt_sq = (target**2).sum(dim=-1, keepdim=True)
+    cross = torch.bmm(pred, target.transpose(1, 2))
+    dist2 = (pred_sq + tgt_sq.transpose(1, 2) - 2.0 * cross).clamp(min=0.0)
+
+    min_p2t = dist2.min(dim=2).values  # (B, P) precision direction
+    min_t2p = dist2.min(dim=1).values  # (B, Q) coverage direction
+
+    # Local GT density: number of GT neighbours within `radius`. Depends only on
+    # the (grad-free) target, so it acts as a constant per-point weight.
+    with torch.no_grad():
+        tt = (tgt_sq + tgt_sq.transpose(1, 2) - 2.0 * torch.bmm(
+            target, target.transpose(1, 2)
+        )).clamp(min=0.0)  # (B, Q, Q)
+        density = (tt < radius * radius).sum(dim=2).float()  # (B, Q), >=1 (self)
+        w = density.pow(-power)
+        w = w / w.sum(dim=1, keepdim=True)  # normalise -> weighted mean scale
+
+    coverage = (w * min_t2p).sum(dim=1)   # (B,) inverse-density-weighted
+    precision = min_p2t.mean(dim=1)       # (B,) plain
+    return (coverage + precision).mean()
+
+
 def density_aware_chamfer_distance(
     pred: torch.Tensor,
     target: torch.Tensor,

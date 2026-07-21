@@ -42,6 +42,7 @@ from models import (
 from models.loss import (
     chamfer_distance,
     density_aware_chamfer_distance,
+    density_weighted_chamfer_distance,
     emd_loss,
     kl_divergence,
 )
@@ -173,6 +174,10 @@ class Trainer:
             self._recon_fn = lambda p, t: density_aware_chamfer_distance(
                 p, t, alpha=config.dcd_alpha
             )
+        elif config.recon_loss == "density_weighted_chamfer":
+            self._recon_fn = lambda p, t: density_weighted_chamfer_distance(
+                p, t, radius=config.dwc_radius, power=config.dwc_power
+            )
         elif config.recon_loss == "emd":
             self._recon_fn = lambda p, t: emd_loss(
                 p, t, eps=config.emd_eps, n_iters=config.emd_n_iters
@@ -180,7 +185,8 @@ class Trainer:
         else:
             raise ValueError(
                 f"Invalid recon_loss: {config.recon_loss}. Must be one of "
-                f"'chamfer', 'density_aware_chamfer', or 'emd'."
+                f"'chamfer', 'density_aware_chamfer', "
+                f"'density_weighted_chamfer', or 'emd'."
             )
 
         self._best_val_loss: float = float("inf")
@@ -472,7 +478,7 @@ def main() -> None:
     # Pick the experiment here — flip EXPERIMENT to switch reconstruction loss.
     # Each entry sets the loss and its matching schedule/LR. History + rationale:
     # memory ``reconstruction-diagnosis``.
-    EXPERIMENT = "emd_finetune"  # "chamfer" | "emd_finetune" | "dcd"
+    EXPERIMENT = "dwc_finetune"  # "chamfer" | "dwc_finetune" | "emd_finetune" | "dcd"
     experiments = {
         # Exp #3 — plain Chamfer from scratch. Current best (~2.6mm, un-deflated):
         # its gradient GROWS with distance, which pulled the deflated RV out.
@@ -481,6 +487,21 @@ def main() -> None:
             lr_encoder=1e-3, lr_decoder=1e-3,
             n_epochs=100, alpha_start=0.0, alpha_warmup=20,
             run_tag="chamfer",
+        ),
+        # Density-weighted Chamfer fine-tune FROM the Chamfer best. Re-weights the
+        # coverage term by inverse GT density so the sparse SVC/RV-outflow tube and
+        # thin RVFW get their share of the point budget — attacking the density
+        # bias WITHOUT EMD's global blur (EMD fine-tune regressed coverage
+        # 2.6->3.9mm; see memory reconstruction-diagnosis). Low LR / short: refine
+        # the Chamfer solution, don't overwrite it. Same mm-scale as Chamfer, so
+        # beta_max/alpha unchanged.
+        "dwc_finetune": dict(
+            recon_loss="density_weighted_chamfer", dwc_radius=5.0, dwc_power=1.0,
+            resume_from="checkpoints/2026-07-21_1219_cached/best.pt",  # <- Chamfer best.pt
+            lr_encoder=1e-4, lr_decoder=1e-4,
+            n_epochs=40, alpha_start=1.0, alpha_warmup=1,  # already trained: full dense weight
+            min_epochs=12, early_stopping_patience=10,
+            run_tag="dwc_finetune",
         ),
         # EMD fine-tune FROM the Chamfer checkpoint. EMD's near-bijective matching
         # forces coverage of sparse regions (SVC tube, RVFW). eps=40 — NOT the
