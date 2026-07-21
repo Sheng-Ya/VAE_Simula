@@ -131,7 +131,11 @@ def emd_loss(
     Args:
         pred: Float tensor of shape ``(B, P, 3)``.
         target: Float tensor of shape ``(B, Q, 3)``.
-        eps: Entropy regularisation strength. Defaults to 0.05.
+        eps: Entropy regularisation strength. Must scale with the squared-
+            distance cost: the default 0.05 assumes unit-scaled point clouds,
+            but for mm-scale hearts (cost ~mm^2, spanning 0..~1e4) it needs to
+            be ~40, or the Sinkhorn will not converge. See
+            ``scripts/check_emd_eps.py``.
         n_iters: Number of Sinkhorn iterations. Defaults to 100.
 
     Returns:
@@ -154,19 +158,22 @@ def emd_loss(
         (B, Q), -torch.log(torch.tensor(float(Q))), device=pred.device, dtype=pred.dtype
     )
 
-    # Log-kernel: K[b, i, j] = -cost[b, i, j] / eps
-    K = -cost / eps  # (B, P, Q)
+    # Solve the entropic-OT plan WITHOUT autograd through the Sinkhorn loop.
+    # Unrolling n_iters would retain n_iters (B, P, Q) tensors (tens-hundreds of
+    # GB at these point counts) and OOM. Instead use the standard *fixed-plan*
+    # gradient: treat the transport plan as constant and backprop only through
+    # the explicit cost(pred) term. This is exact at the OT optimum (envelope
+    # theorem) and caps backward memory at ~one (B, P, Q) matrix.
+    with torch.no_grad():
+        K = -cost / eps  # log-kernel (B, P, Q)
+        log_u = torch.zeros_like(log_mu)  # (B, P)
+        log_v = torch.zeros_like(log_nu)  # (B, Q)
+        for _ in range(n_iters):
+            log_u = log_mu - torch.logsumexp(K + log_v.unsqueeze(1), dim=2)
+            log_v = log_nu - torch.logsumexp(K + log_u.unsqueeze(2), dim=1)
+        plan = (K + log_u.unsqueeze(2) + log_v.unsqueeze(1)).exp()  # (B, P, Q)
 
-    # Sinkhorn iterations (log-domain)
-    log_u = torch.zeros_like(log_mu)  # (B, P)
-    log_v = torch.zeros_like(log_nu)  # (B, Q)
-    for _ in range(n_iters):
-        log_u = log_mu - torch.logsumexp(K + log_v.unsqueeze(1), dim=2)
-        log_v = log_nu - torch.logsumexp(K + log_u.unsqueeze(2), dim=1)
-
-    # Transport plan and expected cost
-    log_T = K + log_u.unsqueeze(2) + log_v.unsqueeze(1)  # (B, P, Q)
-    transport_cost = (log_T.exp() * cost).sum(dim=(1, 2))  # (B,)
+    transport_cost = (plan * cost).sum(dim=(1, 2))  # grad flows via cost only
     return transport_cost.mean()
 
 

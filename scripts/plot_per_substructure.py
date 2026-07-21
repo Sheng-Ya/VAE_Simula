@@ -18,7 +18,7 @@ from models import PointVAE
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 LABELS = [1.0, 2.0, 3.0, 4.0]
 NAMES = {1.0: "LV endo", 2.0: "RV endo", 3.0: "RVFW", 4.0: "EPI (outer)"}
-RUN = "checkpoints/2026-07-20_2059"
+RUN = "checkpoints/2026-07-21_1219_cached"
 
 
 def sub(t, b, l):

@@ -15,7 +15,7 @@ from datasets.point_cloud_dataset import PointCloudDataset
 from models import PointVAE
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-RUN = "checkpoints/2026-07-20_2059"
+RUN = "checkpoints/2026-07-21_1035"
 
 
 def main():

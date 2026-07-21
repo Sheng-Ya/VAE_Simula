@@ -129,6 +129,16 @@ class Trainer:
             latent_dim=config.latent_dim,
             m=config.m,
         ).to(self.device)
+
+        # Optionally warm-start from an existing checkpoint (fine-tuning, or
+        # switching the reconstruction loss). Loads model weights only; the
+        # optimiser and LR schedule start fresh (usually what you want when the
+        # loss changes). Architecture must match (latent_dim, m).
+        if config.resume_from is not None:
+            ckpt = torch.load(config.resume_from, map_location=self.device)
+            self.model.load_state_dict(ckpt["model_state_dict"])
+            print(f"Resumed model weights from {config.resume_from}")
+
         enc_lr = config.lr_encoder if config.lr_encoder is not None else config.lr
         dec_lr = config.lr_decoder if config.lr_decoder is not None else config.lr
         self.optimizer = optim.AdamW(
@@ -447,42 +457,57 @@ class Trainer:
 
 def main() -> None:
     """Run training using training configuration file."""
-    # Experiment #2: fix the diffuse / under-fit reconstruction. The prior run
-    # showed the fit is limited by the LOSS and the DECODER, not latent
-    # capacity (widening z 16->32 did not help), so this run fixes those.
-    # Full diagnosis: memory ``reconstruction-diagnosis``.
-    config = TrainConfig(
+    # Architecture + data settings shared by every experiment.
+    base = dict(
         device="cuda",
-        batch_size=64,  # HPC L40S (48GB): ~63% VRAM, big speedup. Use 16 on the 8GB laptop.
-        n_epochs=100,
-        # Encoder LR was 10x below the decoder (1e-4) -> under-trained encoder,
-        # weak latent code. Match the decoder so the latent is informative.
-        lr_encoder=1e-3,
-        lr_decoder=1e-3,
         latent_dim=32,
-        m=128,  # was 256: dense output 4096->2048 pts/substructure. GT counts are
-        # 78-2358, so 4096 grossly over-generated (blur + high metric floor).
+        m=128,  # dense = m*16 = 2048 pts/substructure (GT counts 78-2358).
         dataset_length=4096,
-        cache=True,  # precompute dataset in RAM once (~100s) -> epochs near-instant
-                     # (~2h run -> ~15min). Identical results; deterministic gen.
-        run_tag="cached",  # labels the output folder (…_cached) so this run is easy
-                           # to A/B against the uncached Exp #3 run. Clear it later.
-        alpha_warmup=20,
-        alpha_start=0.0,
-        dcd_alpha=0.004,  # (unused with recon_loss="chamfer"; kept for reference)
-        beta_max=0.01,
+        cache=True,  # precompute dataset in RAM once -> epochs near-instant.
+        batch_size=64,  # use 16 on the 8GB laptop.
+        beta_max=0.01,  # KL ~negligible vs the mm^2 recon (acts ~like an AE).
         cycle_steps=25,
-        # Exp #3: DCD — even at a=0.004 — is distance-INSENSITIVE over the working
-        # range, so it tolerated a deflated reconstruction (RV cavity at ~65% of
-        # true radius; endo/epi pulled inward). Plain Chamfer's gradient GROWS
-        # with distance -> forces the surface out to full extent. Smoke-validated:
-        # RV spread 60%->~90%, RV coverage 9->~4.5mm. See [[reconstruction-diagnosis]].
-        # NOTE: chamfer recon is large (mm^2) so beta*KL is now ~negligible (acts
-        # like an AE) — fine for fidelity; retune beta_max before the OOD latent work.
-        recon_loss="chamfer",
-        min_epochs=20,
-        early_stopping_patience=15,
     )
+
+    # Pick the experiment here — flip EXPERIMENT to switch reconstruction loss.
+    # Each entry sets the loss and its matching schedule/LR. History + rationale:
+    # memory ``reconstruction-diagnosis``.
+    EXPERIMENT = "emd_finetune"  # "chamfer" | "emd_finetune" | "dcd"
+    experiments = {
+        # Exp #3 — plain Chamfer from scratch. Current best (~2.6mm, un-deflated):
+        # its gradient GROWS with distance, which pulled the deflated RV out.
+        "chamfer": dict(
+            recon_loss="chamfer",
+            lr_encoder=1e-3, lr_decoder=1e-3,
+            n_epochs=100, alpha_start=0.0, alpha_warmup=20,
+            run_tag="chamfer",
+        ),
+        # EMD fine-tune FROM the Chamfer checkpoint. EMD's near-bijective matching
+        # forces coverage of sparse regions (SVC tube, RVFW). eps=40 — NOT the
+        # 0.05 default, which doesn't converge at mm scale (scripts/check_emd_eps).
+        # Low LR + few epochs to refine, not overwrite, the Chamfer solution;
+        # batch cut for EMD's O(P*Q) cost.
+        "emd_finetune": dict(
+            recon_loss="emd", emd_eps=40.0, emd_n_iters=100,
+            resume_from="checkpoints/2026-07-21_1219_cached/best.pt",  # <- your Chamfer best.pt
+            lr_encoder=1e-4, lr_decoder=1e-4,
+            n_epochs=25, alpha_start=1.0, alpha_warmup=1,  # already trained: full dense weight
+            batch_size=32,
+            min_epochs=8, early_stopping_patience=8,
+            run_tag="emd_finetune",
+        ),
+        # DCD (density-AWARE Chamfer) — the old default (Exp 0-2; gave the deflated
+        # heart). Kept for reference; known worse than Chamfer.
+        "dcd": dict(
+            recon_loss="density_aware_chamfer", dcd_alpha=0.004,
+            lr_encoder=1e-3, lr_decoder=1e-3,
+            n_epochs=100, alpha_start=0.0, alpha_warmup=20,
+            run_tag="dcd",
+        ),
+    }
+
+    config = TrainConfig(**{**base, **experiments[EXPERIMENT]})
+    print(f"Experiment: {EXPERIMENT}  (recon_loss={config.recon_loss})")
     trainer = Trainer(config)
     print("Starting training...")
     history = trainer.train()

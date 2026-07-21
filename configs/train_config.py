@@ -32,6 +32,10 @@ class TrainConfig:
         checkpoint_dir: Directory where checkpoints are saved.
         run_tag: Optional label appended to the timestamped checkpoint folder
             name (e.g. ``2026-07-21_1530_cached``), to distinguish runs.
+        resume_from: Optional path to a checkpoint ``.pt`` whose model weights
+            are loaded before training starts (fine-tuning / switching loss).
+            Only the model weights are loaded, not optimiser/epoch. Defaults to
+            None (train from random init).
         n_epochs: Number of training epochs.
         batch_size: Mini-batch size.
         lr: Adam learning rate (used when ``lr_encoder`` and ``lr_decoder``
@@ -77,6 +81,7 @@ class TrainConfig:
     data_dir: str = _DEFAULT_DATA_DIR
     checkpoint_dir: str = _DEFAULT_CHECKPOINT_DIR
     run_tag: str = ""
+    resume_from: str | None = None
     n_epochs: int = 100
     batch_size: int = 32
     lr: float = 1e-3

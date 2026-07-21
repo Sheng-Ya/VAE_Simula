@@ -45,6 +45,7 @@ def split_by_substructure(
 def plot_losses(
     history: TrainingHistory,
     save_path: str | Path | None = None,
+    skip_initial: int = 1,
 ) -> plt.Figure:
     """Plot training and validation loss curves and optionally save to file.
 
@@ -53,44 +54,45 @@ def plot_losses(
             losses for train and validation splits.
         save_path: Optional path to save the figure. If omitted, the figure
             is only returned (not saved).
+        skip_initial: Leading epochs to omit so the untrained epoch-1 spike
+            (a huge recon/KL outlier) doesn't compress the y-axis. Defaults to
+            1; set to 0 to plot every epoch.
 
     Returns:
         The :class:`matplotlib.figure.Figure` object.
     """
-    train_epochs = history["train_epochs"]
-    val_epochs = history["val_epochs"]
+    # Omit the first `skip_initial` epochs: the untrained epoch-1 model gives a
+    # huge recon/KL spike that would otherwise compress the whole y-axis.
+    s = max(0, skip_initial)
+    train_epochs = history["train_epochs"][s:]
+    val_epochs = history["val_epochs"][s:]
 
-    fig, ax = plt.subplots(figsize=(8, 5))
-    ax.plot(train_epochs, history["train_recon"], label="Train recon", color="tab:blue")
-    ax.plot(train_epochs, history["train_kl"], label="Train KL", color="tab:orange")
-    ax.plot(train_epochs, history["train_loss"], label="Train total", color="tab:green")
-    ax.plot(
-        val_epochs,
-        history["val_recon"],
-        label="Val recon",
-        color="tab:blue",
-        linestyle="--",
-    )
-    ax.plot(
-        val_epochs,
-        history["val_kl"],
-        label="Val KL",
-        color="tab:orange",
-        linestyle="--",
-    )
-    ax.plot(
-        val_epochs,
-        history["val_loss"],
-        label="Val total",
-        color="tab:green",
-        linestyle="--",
-    )
-    ax.set_xlabel("Epoch")
-    ax.set_ylabel("Loss")
-    ax.set_title("Training and Validation Loss")
-    ax.legend()
-    ax.grid(True, alpha=0.3)
-    ax.set_ylim(0, 100)
+    # Reconstruction and KL live on very different scales (and their absolute
+    # magnitude depends on the loss: bounded DCD ~10 vs Chamfer mm^2 ~100s), so
+    # plot them on two auto-scaled panels rather than one fixed-range axis. The
+    # old single axis had ax.set_ylim(0, 100), which hid the Chamfer curves.
+    fig, (ax_r, ax_k) = plt.subplots(1, 2, figsize=(13, 5))
+
+    ax_r.plot(train_epochs, history["train_recon"][s:], label="Train recon", color="tab:blue")
+    ax_r.plot(val_epochs, history["val_recon"][s:], label="Val recon", color="tab:blue", linestyle="--")
+    ax_r.plot(train_epochs, history["train_loss"][s:], label="Train total", color="tab:green", alpha=0.6)
+    ax_r.plot(val_epochs, history["val_loss"][s:], label="Val total", color="tab:green", linestyle="--", alpha=0.6)
+    ax_r.set_xlabel("Epoch")
+    ax_r.set_ylabel("Reconstruction loss")
+    ax_r.set_title("Reconstruction (+ total)")
+    ax_r.legend()
+    ax_r.grid(True, alpha=0.3)
+
+    ax_k.plot(train_epochs, history["train_kl"][s:], label="Train KL", color="tab:orange")
+    ax_k.plot(val_epochs, history["val_kl"][s:], label="Val KL", color="tab:orange", linestyle="--")
+    ax_k.set_xlabel("Epoch")
+    ax_k.set_ylabel("KL divergence")
+    ax_k.set_title("KL")
+    ax_k.legend()
+    ax_k.grid(True, alpha=0.3)
+
+    fig.suptitle("Training and Validation Loss" + (f"  (from epoch {s + 1})" if s else ""))
+    fig.tight_layout()
 
     if save_path is not None:
         Path(save_path).parent.mkdir(parents=True, exist_ok=True)
