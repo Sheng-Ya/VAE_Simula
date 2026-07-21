@@ -13,10 +13,14 @@ from __future__ import annotations
 
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
+
+# Make the repo root importable when run as `python scripts/...` (no PYTHONPATH).
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from datasets.point_cloud_dataset import PointCloudDataset
 from models import PointVAE
