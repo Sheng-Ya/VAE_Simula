@@ -1,23 +1,37 @@
 """Patch-based decoder for 3D cardiac point clouds with per-substructure output.
 
-Maps a latent vector ``z`` of shape ``(B, latent_dim)`` to:
+Maps a latent vector ``z`` of shape ``(B, latent_dim)`` to per-substructure
+coarse and dense point clouds.
 
-- Coarse point cloud: ``(B, 4, m, 3)`` — 4 substructures × m patch centres × xyz.
-- Dense point cloud:  ``(B, 4, m*16, 3)`` — 4 substructures × m*16 dense points × xyz.
+``m`` may be given as:
 
-Architecture (FoldingNet / AtlasNet inspired, 4 independent substructure heads):
+- a single ``int`` — uniform patch count for all 4 substructures. Outputs are
+  stacked **tensors** ``(B, 4, m, 3)`` / ``(B, 4, m*16, 3)`` (backward compatible).
+- a length-4 sequence ``(m_LV, m_RV, m_RVFW, m_EPI)`` — a per-substructure point
+  budget so sparse/thin structures (e.g. RVFW) are not over-generated. Outputs
+  are **lists** of 4 tensors ``(B, m_i, 3)`` / ``(B, m_i*16, 3)``. This is the
+  "per-substructure point budgets" crispness lever (memory
+  ``reconstruction-diagnosis`` #2): the old uniform ``m*16`` emitted ~2048 points
+  for the 78-point RVFW (26× over), so surplus points sprayed off the thin sheet
+  and dominated the precision error.
 
-1. MLP: ``z`` -> coarse patches ``(B, 4, m, 3)`` for all 4 substructures at once.
-2. For the dense stage, process all 4 substructures in parallel by folding the
-   substructure dimension into the batch dimension: ``(B*4, …)``.
-3. Tile ``z``, coarse patches, and a 4×4 2-D grid across all ``m * 16``
-   dense points per substructure.
-4. ``Conv1d`` based MLP: predict residual xyz offsets.
-5. Add offsets to the tiled coarse positions (residual connection).
-6. Unfold back to ``(B, 4, m*16, 3)``.
+Architecture (FoldingNet / AtlasNet inspired):
+
+1. MLP: ``z`` -> per-substructure coarse patches, one chunk of size ``m_i`` each.
+2. For each substructure, tile ``z``, its coarse patches, and a 4×4 2-D grid over
+   its ``m_i * 16`` dense points; concatenate all substructures along the point
+   axis and run a single shared ``Conv1d`` MLP (one call for all substructures).
+3. Add the predicted residual offsets to the tiled coarse positions.
+4. Split back into per-substructure outputs.
+
+The uniform-``int`` path is numerically identical to processing each
+substructure separately: the dense MLP is a 1×1 Conv1d (pointwise) and its
+BatchNorm pools per channel over the same set of points either way.
 """
 
 from __future__ import annotations
+
+from typing import Sequence
 
 import torch
 import torch.nn as nn
@@ -30,30 +44,46 @@ class PointCloudDecoder(nn.Module):
     """Patch-based decoder mapping a latent vector to per-substructure 3D point clouds.
 
     Args:
-        latent_dim: Dimensionality of the input latent vector. Defaults to
-            16.
-        m: Number of coarse patch centres per substructure. The dense output
-            has ``m * 16`` points per substructure (4 × 4 grid per patch).
+        latent_dim: Dimensionality of the input latent vector. Defaults to 16.
+        m: Number of coarse patch centres. Either a single ``int`` (uniform
+            across the 4 substructures — outputs stacked tensors) or a length-4
+            sequence of per-substructure budgets (outputs lists). The dense
+            output has ``m_i * 16`` points per substructure (4×4 grid per patch).
             Defaults to 256.
     """
 
-    def __init__(self, latent_dim: int = 16, m: int = 256) -> None:
+    def __init__(self, latent_dim: int = 16, m: int | Sequence[int] = 256) -> None:
         super().__init__()
         self._latent_dim = latent_dim
-        self._m = m
         self._n_sub = N_SUBSTRUCTURES
         self._grid_size = 4
         self._grid_points = self._grid_size**2  # 16 points per patch
 
-        # MLP: latent_dim -> (4 substructures * m patch centres * 3 coords)
+        if isinstance(m, int):
+            self._uniform = True
+            self._m_list = [m] * self._n_sub
+        else:
+            m_list = list(m)
+            if len(m_list) != self._n_sub:
+                raise ValueError(
+                    f"m must be an int or a length-{self._n_sub} sequence, got {m}"
+                )
+            self._uniform = False
+            self._m_list = m_list
+        #: Uniform patch count (only meaningful when ``m`` was an int).
+        self._m = self._m_list[0] if self._uniform else None
+        total_coarse = sum(self._m_list)
+
+        # MLP: latent_dim -> (sum_i m_i) patch centres * 3 coords.
+        # For a uniform int m this is 4 * m * 3 (unchanged from before).
         self.mlp_coarse = nn.Sequential(
             nn.Linear(latent_dim, 256),
             nn.ReLU(inplace=True),
-            nn.Linear(256, self._n_sub * m * 3),
+            nn.Linear(256, total_coarse * 3),
         )
 
-        # Dense refinement: (latent_dim + 3 + 2) channels -> 3 offsets
-        # Shared across all 4 substructures (substructure dim folded into batch).
+        # Dense refinement: (latent_dim + 3 + 2) channels -> 3 offsets.
+        # Shared across all substructures (concatenated along the point axis).
         self.dense_mlp = nn.Sequential(
             nn.Conv1d(latent_dim + 3 + 2, 128, kernel_size=1),
             nn.BatchNorm1d(128),
@@ -70,85 +100,83 @@ class PointCloudDecoder(nn.Module):
     # Helpers
     # ------------------------------------------------------------------
 
-    def _make_grid(self, batch_size: int, device: torch.device) -> torch.Tensor:
-        """Build a tiled 4 × 4 2-D grid for all m patches.
+    def _make_grid(
+        self, batch_size: int, m_patches: int, device: torch.device
+    ) -> torch.Tensor:
+        """Build a tiled 4 × 4 2-D grid for ``m_patches`` patches.
 
         Returns:
-            Float tensor of shape ``(B, 2, m * 16)``.
+            Float tensor of shape ``(B, 2, m_patches * 16)``.
         """
         steps = torch.linspace(-1.0, 1.0, self._grid_size, device=device)
         gx, gy = torch.meshgrid(steps, steps, indexing="ij")
         grid = torch.stack([gx.flatten(), gy.flatten()], dim=0)  # (2, 16)
         grid = grid.unsqueeze(0).expand(batch_size, -1, -1)  # (B, 2, 16)
-        grid = grid.repeat(1, 1, self._m)  # (B, 2, m*16)
+        grid = grid.repeat(1, 1, m_patches)  # (B, 2, m_patches*16)
         return grid
 
     # ------------------------------------------------------------------
     # Forward
     # ------------------------------------------------------------------
 
-    def forward(self, z: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, z: torch.Tensor):
         """Decode a latent vector to per-substructure coarse and dense point clouds.
 
         Args:
             z: Float tensor of shape ``(B, latent_dim)``.
 
         Returns:
-            Tuple ``(coarse, dense)`` where:
-            - ``coarse`` has shape ``(B, 4, m, 3)`` — 4 substructures × m patch
-              centres × xyz.
-            - ``dense``  has shape ``(B, 4, m * 16, 3)`` — 4 substructures ×
-              m * 16 dense points × xyz.
+            Tuple ``(coarse, dense)``. For uniform ``int`` ``m`` these are
+            tensors ``(B, 4, m, 3)`` / ``(B, 4, m*16, 3)``; for a per-substructure
+            budget they are lists of 4 tensors ``(B, m_i, 3)`` / ``(B, m_i*16, 3)``.
         """
         B = z.size(0)
         device = z.device
-        n_dense = self._m * self._grid_points  # m * 16
 
         # ------------------------------------------------------------------
-        # 1. Coarse stage: single MLP producing all 4 substructures at once.
-        #    (B, latent_dim) -> (B, 4 * m * 3) -> (B, 4, m, 3)
+        # 1. Coarse stage: single MLP, then split into per-substructure chunks.
         # ------------------------------------------------------------------
-        coarse = self.mlp_coarse(z).view(B, self._n_sub, self._m, 3)
-
-        # ------------------------------------------------------------------
-        # 2. Dense stage: fold the substructure dimension into the batch so
-        #    the shared MLP processes all 4 substructures in parallel.
-        #    Effective batch size: B_eff = B * n_sub
-        # ------------------------------------------------------------------
-        B_eff = B * self._n_sub
-
-        # z: (B, D) -> (B, 1, D) -> (B, n_sub, D) -> (B_eff, D)
-        z_exp = (
-            z.unsqueeze(1).expand(-1, self._n_sub, -1).reshape(B_eff, self._latent_dim)
-        )
-
-        # coarse: (B, n_sub, m, 3) -> (B_eff, m, 3) -> (B_eff, 3, m) -> (B_eff, 3, n_dense)
-        coarse_flat = coarse.reshape(B_eff, self._m, 3).permute(
-            0, 2, 1
-        )  # (B_eff, 3, m)
-        coarse_tiled = coarse_flat.repeat_interleave(
-            self._grid_points, dim=2
-        )  # (B_eff, 3, n_dense)
-
-        # z_tiled: (B_eff, D, n_dense)
-        z_tiled = z_exp.unsqueeze(-1).expand(-1, -1, n_dense)
-
-        # grid: (B_eff, 2, n_dense)
-        grid = self._make_grid(B_eff, device)
-
-        # Concatenate: (B_eff, D + 3 + 2, n_dense)
-        concat = torch.cat([z_tiled, coarse_tiled, grid], dim=1)
-
-        # Residual offsets: (B_eff, 3, n_dense)
-        offsets = self.dense_mlp(concat)
-
-        # Dense = coarse positions + offsets: (B_eff, 3, n_dense)
-        dense_flat = coarse_tiled + offsets
+        coarse_all = self.mlp_coarse(z)  # (B, sum_m * 3)
+        coarse_list = []
+        off = 0
+        for m_i in self._m_list:
+            chunk = coarse_all[:, off * 3 : (off + m_i) * 3].reshape(B, m_i, 3)
+            coarse_list.append(chunk)
+            off += m_i
 
         # ------------------------------------------------------------------
-        # 3. Unfold back to (B, n_sub, n_dense, 3)
+        # 2. Dense stage: build the tiled (z, coarse, grid) features for each
+        #    substructure, concatenate along the point axis, and run the shared
+        #    1×1-conv MLP once for all substructures.
         # ------------------------------------------------------------------
-        # (B_eff, 3, n_dense) -> (B_eff, n_dense, 3) -> (B, n_sub, n_dense, 3)
-        dense = dense_flat.permute(0, 2, 1).reshape(B, self._n_sub, n_dense, 3)
+        feats = []
+        coarse_tiled_list = []
+        for i, m_i in enumerate(self._m_list):
+            n_dense_i = m_i * self._grid_points
+            coarse_flat = coarse_list[i].permute(0, 2, 1)  # (B, 3, m_i)
+            coarse_tiled = coarse_flat.repeat_interleave(
+                self._grid_points, dim=2
+            )  # (B, 3, n_dense_i)
+            z_tiled = z.unsqueeze(-1).expand(-1, -1, n_dense_i)  # (B, D, n_dense_i)
+            grid = self._make_grid(B, m_i, device)  # (B, 2, n_dense_i)
+            feats.append(torch.cat([z_tiled, coarse_tiled, grid], dim=1))
+            coarse_tiled_list.append(coarse_tiled)
 
-        return coarse, dense
+        concat = torch.cat(feats, dim=2)  # (B, D+3+2, N_total)
+        offsets = self.dense_mlp(concat)  # (B, 3, N_total)
+        dense_flat_all = torch.cat(coarse_tiled_list, dim=2) + offsets  # (B, 3, N_total)
+
+        # ------------------------------------------------------------------
+        # 3. Split back into per-substructure dense clouds.
+        # ------------------------------------------------------------------
+        dense_list = []
+        off = 0
+        for m_i in self._m_list:
+            n_dense_i = m_i * self._grid_points
+            d = dense_flat_all[:, :, off : off + n_dense_i].permute(0, 2, 1)
+            dense_list.append(d)  # (B, n_dense_i, 3)
+            off += n_dense_i
+
+        if self._uniform:
+            return torch.stack(coarse_list, dim=1), torch.stack(dense_list, dim=1)
+        return coarse_list, dense_list

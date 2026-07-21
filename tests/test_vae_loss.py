@@ -264,6 +264,47 @@ class TestPointVAEGradients:
             assert param.grad is not None, f"No gradient for {name}"
 
 
+class TestPointVAECrispnessLevers:
+    """Per-substructure budgets (#2) and coordinate normalization (#3)."""
+
+    M_LIST = (10, 12, 4, 14)
+
+    def test_budgets_return_lists_with_sizes(self) -> None:
+        vae = PointVAE(n_points=N_POINTS, latent_dim=LATENT_DIM, m=self.M_LIST)
+        x = torch.randn(BATCH, 4, N_POINTS)
+        with torch.no_grad():
+            coarse, dense, mu, logvar = vae(x)
+        assert isinstance(dense, list) and len(dense) == N_SUBSTRUCTURES
+        for i, m_i in enumerate(self.M_LIST):
+            assert dense[i].shape == (BATCH, m_i * 16, 3)
+
+    def test_normalize_returns_mm_scale_tensors(self) -> None:
+        # Build an input at ~100 mm scale; normalized model must rescale back.
+        vae = PointVAE(n_points=N_POINTS, latent_dim=LATENT_DIM, m=M, normalize=True)
+        vae.eval()
+        xyz = torch.randn(BATCH, 3, N_POINTS) * 40.0
+        label = torch.randint(1, 5, (BATCH, 1, N_POINTS)).float()
+        x = torch.cat([xyz, label], dim=1)
+        with torch.no_grad():
+            coarse, dense, _, _ = vae(x)
+        assert dense.shape == (BATCH, N_SUBSTRUCTURES, M * 16, 3)
+        assert not torch.isnan(dense).any()
+        # Output should be back in ~mm scale, not unit scale.
+        assert dense.abs().max() > 5.0
+
+    def test_normalize_plus_budgets_gradient_flow(self) -> None:
+        vae = PointVAE(
+            n_points=N_POINTS, latent_dim=LATENT_DIM, m=self.M_LIST, normalize=True
+        )
+        xyz = torch.randn(BATCH, 3, N_POINTS) * 40.0
+        label = torch.randint(1, 5, (BATCH, 1, N_POINTS)).float()
+        x = torch.cat([xyz, label], dim=1)
+        coarse, dense, mu, logvar = vae(x)
+        (sum(d.sum() for d in dense) + mu.sum()).backward()
+        for name, param in vae.named_parameters():
+            assert param.grad is not None, f"No gradient for {name}"
+
+
 # ---------------------------------------------------------------------------
 # emd_loss: unit tests
 # Use small point clouds (P=Q=64) to keep O(P*Q) Sinkhorn tractable.

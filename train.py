@@ -22,6 +22,7 @@ Importable API::
 from __future__ import annotations
 
 import dataclasses
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import List, TypedDict
@@ -93,6 +94,7 @@ class Trainer:
             length=config.dataset_length,
             seed=config.seed,
             cache=config.cache,
+            cache_workers=config.cache_workers,
         )
         n_val = max(1, len(dataset) // 10)
         n_train = len(dataset) - n_val
@@ -124,11 +126,15 @@ class Trainer:
         # Infer n_points from first sample
         n_points = dataset[0][0].shape[-1]
 
-        # Model, optimiser, LR scheduler
+        # Model, optimiser, LR scheduler. m_per_sub (if set) gives per-substructure
+        # point budgets (decoder returns lists); normalize_coords enables unit-scale
+        # normalization inside the model. See memory reconstruction-diagnosis #2/#3.
+        m_arg = tuple(config.m_per_sub) if config.m_per_sub is not None else config.m
         self.model = PointVAE(
             n_points=n_points,
             latent_dim=config.latent_dim,
-            m=config.m,
+            m=m_arg,
+            normalize=config.normalize_coords,
         ).to(self.device)
 
         # Optionally warm-start from an existing checkpoint (fine-tuning, or
@@ -301,6 +307,12 @@ class Trainer:
         """
         coarse, dense, mu, logvar = self.model(ed)
 
+        # The decoder returns tensors (B, 4, P, 3) for a uniform m, or per-
+        # substructure lists for a per-substructure budget. Normalise to lists.
+        if torch.is_tensor(dense):
+            coarse = [coarse[:, i, :, :] for i in range(4)]
+            dense = [dense[:, i, :, :] for i in range(4)]
+
         targets = []
         for label in [1.0, 2.0, 3.0, 4.0]:
             batch_pts = [es[b, :3, es[b, 3, :] == label].T for b in range(es.shape[0])]
@@ -308,8 +320,8 @@ class Trainer:
 
         recon = torch.tensor(0.0, device=self.device)
         for i in range(4):
-            recon += self._recon_fn(coarse[:, i, :, :], targets[i])
-            recon += alpha * self._recon_fn(dense[:, i, :, :], targets[i])
+            recon += self._recon_fn(coarse[i], targets[i])
+            recon += alpha * self._recon_fn(dense[i], targets[i])
 
         kl = kl_divergence(mu, logvar)
         loss = recon + beta * kl
@@ -470,16 +482,34 @@ def main() -> None:
         m=128,  # dense = m*16 = 2048 pts/substructure (GT counts 78-2358).
         dataset_length=4096,
         cache=True,  # precompute dataset in RAM once -> epochs near-instant.
+        cache_workers=32,  # parallelise the one-time cache build (remote box has up to 64 cores).
         batch_size=64,  # use 16 on the 8GB laptop.
         beta_max=0.01,  # KL ~negligible vs the mm^2 recon (acts ~like an AE).
         cycle_steps=25,
     )
 
-    # Pick the experiment here — flip EXPERIMENT to switch reconstruction loss.
-    # Each entry sets the loss and its matching schedule/LR. History + rationale:
-    # memory ``reconstruction-diagnosis``.
-    EXPERIMENT = "dwc_finetune"  # "chamfer" | "dwc_finetune" | "emd_finetune" | "dcd"
+    # Pick the experiment here, or override per-process with the VAE_EXPERIMENT
+    # env var (e.g. `VAE_EXPERIMENT=chamfer CUDA_VISIBLE_DEVICES=0 uv run python train.py`).
+    # History + rationale: memory ``reconstruction-diagnosis``.
+    EXPERIMENT = os.environ.get("VAE_EXPERIMENT", "chamfer_crisp")
     experiments = {
+        # CRISPNESS run — ALL levers at once (#1 long training + #2 per-substructure
+        # point budgets + #3 coordinate normalization):
+        #   #1 Beetz ran ~300k steps ≈50× ours & our Chamfer loss was still
+        #      descending at epoch 100 → dataset_length=16384 × 400 epochs ≈ 92k
+        #      steps (~14×), on a bigger cache to guard against overfitting.
+        #   #2 m_per_sub≈GT/16 (LV1500,RV1724,RVFW78,EPI2358) — stops RVFW's 26×
+        #      over-generation / off-surface spray (decoder returns per-sub lists).
+        #   #3 normalize_coords — unit-scale in, mm out; conditions FoldingNet.
+        # From scratch (arch + output scale differ, so no resume). Evaluate with
+        # scripts/smoke_crisp.py (handles the per-substructure list outputs).
+        "chamfer_crisp": dict(
+            recon_loss="chamfer", m_per_sub=(94, 108, 8, 147), normalize_coords=True,
+            lr_encoder=1e-3, lr_decoder=1e-3,
+            n_epochs=400, alpha_start=0.0, alpha_warmup=20,
+            dataset_length=16384, min_epochs=150, early_stopping_patience=60,
+            run_tag="chamfer_crisp",
+        ),
         # Exp #3 — plain Chamfer from scratch. Current best (~2.6mm, un-deflated):
         # its gradient GROWS with distance, which pulled the deflated RV out.
         "chamfer": dict(

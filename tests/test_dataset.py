@@ -103,6 +103,20 @@ class TestCache:
         raw = PointCloudDataset(DATA_DIR, length=DATASET_LENGTH, seed=0, cache=False)
         assert raw._cache is None
 
+    def test_parallel_cache_matches_serial(self):
+        """The multi-process cache build must be bit-identical to the serial one."""
+        serial = PointCloudDataset(
+            DATA_DIR, length=DATASET_LENGTH, seed=0, cache=True, cache_workers=0
+        )
+        parallel = PointCloudDataset(
+            DATA_DIR, length=DATASET_LENGTH, seed=0, cache=True, cache_workers=2
+        )
+        for i in range(len(serial)):
+            s_ed, s_es = serial[i]
+            p_ed, p_es = parallel[i]
+            assert torch.equal(s_ed, p_ed)
+            assert torch.equal(s_es, p_es)
+
 
 # ---------------------------------------------------------------------------
 # Channel semantics tests

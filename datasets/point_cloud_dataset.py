@@ -21,6 +21,8 @@ deterministic samples across DataLoader workers.
 
 from __future__ import annotations
 
+import os
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -36,6 +38,44 @@ from ukb.pointcloud import get_point_cloud
 
 #: Structural region labels to retain; valve labels (5–8) are dropped.
 STRUCTURAL_LABELS: frozenset[int] = frozenset({1, 2, 3, 4})
+
+
+# ---------------------------------------------------------------------------
+# Parallel cache-build workers (module-level so they pickle across processes).
+# The cache precompute is CPU-bound (atlas PCA back-projection) and embarrassingly
+# parallel — each sample depends only on its fixed score vector — so with many
+# cores it drops from O(length * 25ms) serial to ~that / n_workers.
+# ---------------------------------------------------------------------------
+
+_CACHE_WORKER_STATE: dict = {}
+
+
+def _init_cache_worker(atlas_path, mask, labels) -> None:
+    """Pool initializer: cap BLAS to 1 thread/worker (else N workers × N BLAS
+    threads oversubscribe the cores) and stash the read-only shared state."""
+    try:
+        from threadpoolctl import threadpool_limits
+
+        threadpool_limits(1)
+    except Exception:
+        for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+            os.environ.setdefault(var, "1")
+    _CACHE_WORKER_STATE.update(atlas_path=atlas_path, mask=mask, labels=labels)
+
+
+def _cache_worker(score: np.ndarray):
+    """Generate one (ED, ES) pair as (4, N) float32 numpy arrays for ``score``.
+
+    Returns numpy (not torch) to avoid torch's shared-memory file descriptors
+    when many tensors are shipped back from a process pool.
+    """
+    st = _CACHE_WORKER_STATE
+    pts = atlas.generate_points(filename=st["atlas_path"], score=score)
+    ed_coords, _, _ = get_point_cloud(pts.ED)
+    es_coords, _, _ = get_point_cloud(pts.ES)
+    ed = PointCloudDataset._build_array(ed_coords, st["mask"], st["labels"])
+    es = PointCloudDataset._build_array(es_coords, st["mask"], st["labels"])
+    return ed, es
 
 
 # ---------------------------------------------------------------------------
@@ -68,6 +108,10 @@ class PointCloudDataset(Dataset):
         cache: If True, precompute and store all (ED, ES) pairs in memory at
             init (~0.18 MB/sample) so later epochs skip regeneration. Safe
             because generation is deterministic. Defaults to False.
+        cache_workers: Number of processes for the one-time cache precompute
+            (only used when ``cache=True``). 0 or 1 = serial (default). Higher
+            values parallelise the CPU-bound atlas back-projection across cores
+            (capped to ``os.cpu_count()``); results are bit-identical to serial.
 
     Raises:
         ValueError: If ``n_points`` exceeds the structural point count.
@@ -80,6 +124,7 @@ class PointCloudDataset(Dataset):
         n_points: int | None = None,
         seed: int | None = None,
         cache: bool = False,
+        cache_workers: int = 0,
     ) -> None:
         data_dir = Path(data_dir)
 
@@ -114,7 +159,10 @@ class PointCloudDataset(Dataset):
         # behaviour is identical. Costs ~0.18 MB/sample of RAM.
         self._cache: list[tuple[torch.Tensor, torch.Tensor]] | None = None
         if cache:
-            self._cache = [self._generate(i) for i in range(len(self._scores))]
+            if cache_workers and cache_workers > 1:
+                self._cache = self._build_cache_parallel(cache_workers)
+            else:
+                self._cache = [self._generate(i) for i in range(len(self._scores))]
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -182,6 +230,39 @@ class PointCloudDataset(Dataset):
         xyz = torch.from_numpy(structural_coords.astype(np.float32)).T  # (3, N)
         lbl = torch.from_numpy(structural_labels).unsqueeze(0)  # (1, N)
         return torch.cat([xyz, lbl], dim=0)  # (4, N)
+
+    @staticmethod
+    def _build_array(
+        coords: np.ndarray,
+        structural_mask: np.ndarray,
+        structural_labels: np.ndarray,
+    ) -> np.ndarray:
+        """Numpy twin of :meth:`_build_tensor`: labelled points -> ``(4, N)``
+        float32 array. Used by the parallel cache workers (numpy pickles without
+        torch's shared-memory file descriptors)."""
+        structural_coords = coords[structural_mask]  # (N, 3)
+        xyz = structural_coords.astype(np.float32).T  # (3, N)
+        lbl = structural_labels[np.newaxis, :]  # (1, N)
+        return np.concatenate([xyz, lbl], axis=0)  # (4, N)
+
+    def _build_cache_parallel(
+        self, workers: int
+    ) -> list[tuple[torch.Tensor, torch.Tensor]]:
+        """Precompute the cache across processes. Order-independent and
+        deterministic, so the result is bit-identical to the serial build."""
+        workers = min(int(workers), os.cpu_count() or 1, len(self._scores))
+        chunksize = max(1, len(self._scores) // (workers * 8))
+        with ProcessPoolExecutor(
+            max_workers=workers,
+            initializer=_init_cache_worker,
+            initargs=(
+                self._atlas_path,
+                self._structural_mask,
+                self._structural_labels,
+            ),
+        ) as ex:
+            results = ex.map(_cache_worker, self._scores, chunksize=chunksize)
+            return [(torch.from_numpy(ed), torch.from_numpy(es)) for ed, es in results]
 
     @staticmethod
     def _downsample(tensor: torch.Tensor, n_points: int) -> torch.Tensor:

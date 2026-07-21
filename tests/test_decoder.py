@@ -137,6 +137,58 @@ class TestDecoderParameters:
 
 
 # ---------------------------------------------------------------------------
+# Per-substructure point budgets (m as a length-4 sequence -> list outputs)
+# ---------------------------------------------------------------------------
+
+
+class TestDecoderPerSubstructureBudgets:
+    """m=(m0,m1,m2,m3) yields per-substructure lists with matching sizes."""
+
+    M_LIST = (8, 10, 4, 12)
+
+    def test_returns_lists(self) -> None:
+        dec = PointCloudDecoder(latent_dim=LATENT_DIM, m=self.M_LIST)
+        z = torch.randn(BATCH, LATENT_DIM)
+        with torch.no_grad():
+            coarse, dense = dec(z)
+        assert isinstance(coarse, list) and isinstance(dense, list)
+        assert len(coarse) == N_SUB and len(dense) == N_SUB
+
+    def test_per_substructure_sizes(self) -> None:
+        dec = PointCloudDecoder(latent_dim=LATENT_DIM, m=self.M_LIST)
+        z = torch.randn(BATCH, LATENT_DIM)
+        with torch.no_grad():
+            coarse, dense = dec(z)
+        for i, m_i in enumerate(self.M_LIST):
+            assert coarse[i].shape == (BATCH, m_i, 3)
+            assert dense[i].shape == (BATCH, m_i * GRID_POINTS, 3)
+
+    def test_rvfw_has_far_fewer_points_than_epi(self) -> None:
+        # The whole point: sparse RVFW (idx 2) gets a smaller budget than EPI (3).
+        dec = PointCloudDecoder(latent_dim=LATENT_DIM, m=(94, 108, 8, 147))
+        z = torch.randn(2, LATENT_DIM)
+        with torch.no_grad():
+            _, dense = dec(z)
+        assert dense[2].shape[1] < dense[3].shape[1]
+
+    def test_gradients_flow(self) -> None:
+        dec = PointCloudDecoder(latent_dim=LATENT_DIM, m=self.M_LIST)
+        z = torch.randn(2, LATENT_DIM)
+        coarse, dense = dec(z)
+        (sum(c.sum() for c in coarse) + sum(d.sum() for d in dense)).backward()
+        for name, param in dec.named_parameters():
+            assert param.grad is not None, f"No gradient for {name}"
+
+    def test_uniform_int_still_returns_tensors(self) -> None:
+        # Backward compatibility: an int m must still stack into tensors.
+        dec = PointCloudDecoder(latent_dim=LATENT_DIM, m=M)
+        z = torch.randn(BATCH, LATENT_DIM)
+        with torch.no_grad():
+            coarse, dense = dec(z)
+        assert torch.is_tensor(coarse) and coarse.shape == (BATCH, N_SUB, M, 3)
+
+
+# ---------------------------------------------------------------------------
 # Batch invariance
 # ---------------------------------------------------------------------------
 

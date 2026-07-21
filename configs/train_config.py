@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 from pathlib import Path
+from typing import Tuple
 
 # ---------------------------------------------------------------------------
 # Defaults (resolved relative to project root)
@@ -42,7 +43,18 @@ class TrainConfig:
             are not specified).
         lr_encoder: Encoder learning rate. Falls back to ``lr`` if unset.
         lr_decoder: Decoder learning rate. Falls back to ``lr`` if unset.
-        m: Number of coarse decoder patches per substructure.
+        m: Number of coarse decoder patches per substructure (uniform). The dense
+            output has ``m * 16`` points per substructure. Ignored when
+            ``m_per_sub`` is set.
+        m_per_sub: Optional length-4 per-substructure coarse patch budget
+            ``(LV, RV, RVFW, EPI)`` — set this to stop over-generating points on
+            sparse/thin structures (crispness lever #2). ``m_i * 16`` should
+            roughly match each substructure's GT point count (LV~1500, RV~1724,
+            RVFW~78, EPI~2358). When set, the decoder/loss operate on per-
+            substructure lists. Defaults to None (uniform ``m``).
+        normalize_coords: If True, per-sample centre + unit-max-radius
+            normalization of the input before the encoder, with decoder output
+            rescaled back to mm (crispness lever #3). Defaults to False.
         latent_dim: Latent space dimensionality.
         n_sub_points: Points sampled per substructure for the loss target.
             Must be ≤ 78 (RVFW size in UK Biobank atlas).
@@ -73,6 +85,9 @@ class TrainConfig:
         cache: If True, precompute the whole dataset in memory once so epochs
             after the first are near-instant (the atlas back-projection is the
             CPU bottleneck). Identical results; see ``PointCloudDataset``.
+        cache_workers: Processes for the one-time cache precompute (only used
+            when ``cache=True``). 0/1 = serial; higher parallelises the CPU-bound
+            build across cores (bit-identical). Useful on many-core machines.
         seed: Random seed for the dataset and torch RNG.
         device: PyTorch device string (e.g. ``"cpu"``, ``"cuda"``).
         log_every: Print metrics every this many epochs.
@@ -95,6 +110,8 @@ class TrainConfig:
     lr_patience: int = 10
     lr_factor: float = 0.5
     m: int = 256
+    m_per_sub: Tuple[int, ...] | None = None
+    normalize_coords: bool = False
     latent_dim: int = 16
     n_sub_points: int = 64
     alpha_start: float = 0.0
@@ -110,6 +127,7 @@ class TrainConfig:
     emd_n_iters: int = 100
     dataset_length: int = 4000
     cache: bool = False
+    cache_workers: int = 0
     seed: int = 0
     device: str = "cpu"
     log_every: int = 10
