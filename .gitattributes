@@ -1,0 +1,18 @@
+# Force LF line endings in the repo AND on checkout, on every platform, so a
+# Windows clone can never reintroduce CRLF (which broke shell/PBS scripts on
+# Linux -> "bad interpreter" / exit 126). Also silences git's "CRLF will be
+# replaced by LF" warnings.
+* text=auto eol=lf
+
+# Shell / job scripts must be LF to run on Linux.
+*.sh   text eol=lf
+*.pbs  text eol=lf
+
+# Binary files: never touch line endings.
+*.pt   binary
+*.h5   binary
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.npy  binary
+*.npz  binary
