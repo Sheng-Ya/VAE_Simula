@@ -130,8 +130,9 @@ def main() -> None:
     print(f"  -> best possible training recon (coarse+dense floor) ~= {tot_floor_c + tot_floor_d:.3f}\n")
 
     for tag, ckpt in (
-        ("NEW latent=32", Path("checkpoints/2026-07-20_1509/best.pt")),
-        ("OLD latent=16", Path("checkpoints/2026-07-16_2028/checkpoint_epoch_99.pt")),
+        ("Exp2 a=.004 m=128 z32", Path("checkpoints/2026-07-20_2059/best.pt")),
+        ("Exp1 a=.10  m=256 z32", Path("checkpoints/2026-07-20_1509/best.pt")),
+        ("Exp0 a=.10  m=256 z16", Path("checkpoints/2026-07-16_2028/checkpoint_epoch_99.pt")),
     ):
         if not ckpt.exists():
             print(f"[skip] {ckpt} not found\n")

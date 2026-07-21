@@ -453,12 +453,17 @@ def main() -> None:
         dataset_length=4096,
         alpha_warmup=20,
         alpha_start=0.0,
-        dcd_alpha=0.004,  # was 0.10: at mm-scale coords 0.10 saturates the DCD
-        # distance term beyond ~7mm (zero gradient on the ~15mm RV error).
-        # 0.004 keeps it active out to ~30mm -> the RV can now be learned.
+        dcd_alpha=0.004,  # (unused with recon_loss="chamfer"; kept for reference)
         beta_max=0.01,
         cycle_steps=25,
-        recon_loss="density_aware_chamfer",
+        # Exp #3: DCD — even at a=0.004 — is distance-INSENSITIVE over the working
+        # range, so it tolerated a deflated reconstruction (RV cavity at ~65% of
+        # true radius; endo/epi pulled inward). Plain Chamfer's gradient GROWS
+        # with distance -> forces the surface out to full extent. Smoke-validated:
+        # RV spread 60%->~90%, RV coverage 9->~4.5mm. See [[reconstruction-diagnosis]].
+        # NOTE: chamfer recon is large (mm^2) so beta*KL is now ~negligible (acts
+        # like an AE) — fine for fidelity; retune beta_max before the OOD latent work.
+        recon_loss="chamfer",
         min_epochs=20,
         early_stopping_patience=15,
     )

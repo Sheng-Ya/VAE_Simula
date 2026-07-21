@@ -55,7 +55,7 @@ def main() -> None:
     print(f"  ALL  mean={v.mean():.2f}  median={v.median():.2f}  p90={v.quantile(0.9):.2f}  max={v.max():.2f}\n")
 
     # --- model: does the prediction move toward ES (vs staying at ED)? ---
-    ckpt = torch.load("checkpoints/2026-07-20_1509/best.pt", map_location=DEVICE)
+    ckpt = torch.load("checkpoints/2026-07-20_2059/best.pt", map_location=DEVICE)
     cfg = ckpt["config"]
     n_points = ds[0][0].shape[-1]
     model = PointVAE(n_points=n_points, latent_dim=cfg["latent_dim"], m=cfg["m"]).to(DEVICE)
@@ -98,7 +98,7 @@ def main() -> None:
         ax.set_title(titles[k], fontsize=10)
         for lim in (ax.set_xlim, ax.set_ylim, ax.set_zlim):
             lim(-60, 60)
-    out = Path("checkpoints/2026-07-20_1509/analysis_reconstruction.png")
+    out = Path("checkpoints/2026-07-20_2059/analysis_reconstruction.png")
     plt.tight_layout()
     plt.savefig(out, dpi=150, bbox_inches="tight")
     print(f"saved {out}")
