@@ -16,6 +16,13 @@ AGENTS.md
 Literature_Notes/
 *.pdf
 
+# MVD disease-cohort patient data (VTK meshes) + anything rendered from it +
+# Google Drive OAuth/API secrets — NEVER commit (clinical data / credentials).
+datasets/VTK_MVD/
+datasets/_orient_check*.png
+datasets/credentials.json
+datasets/token.json
+
 # Machine-local Claude Code settings (permissions allowlist)
 .claude/settings.local.json
 
