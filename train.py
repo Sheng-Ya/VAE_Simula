@@ -510,6 +510,25 @@ def main() -> None:
             dataset_length=16384, min_epochs=150, early_stopping_patience=60,
             run_tag="chamfer_crisp",
         ),
+        # chamfer_crisp_rvfw5 — ISOLATE the RVFW-budget change. `dwc_crisp`
+        # bundled two edits vs chamfer_crisp (density-weighted Chamfer AND RVFW
+        # budget 8->5) and REGRESSED (2.22 vs 2.12mm coverage), with the DWC term
+        # over-expanding the RV (spread 106%). This run keeps chamfer_crisp's plain
+        # Chamfer loss and changes ONLY the RVFW budget 8->5 (dense 128->80 ≈ GT 78)
+        # so we can attribute the RVFW-budget effect on its own:
+        #   * vs chamfer_crisp -> pure RVFW-budget ablation (epochs 400->300 is
+        #     immaterial; chamfer_crisp's loss flatlined by ~epoch 220).
+        #   * vs dwc_crisp    -> pure loss ablation (Chamfer vs density-weighted).
+        # From scratch (RVFW head size differs -> no resume). Same 300-epoch
+        # schedule as dwc_crisp. Evaluate with scripts/analyze_crisp_run.py; adopt
+        # only if it beats chamfer_crisp's 2.12/2.23mm (esp. RVFW 2.43/2.71).
+        "chamfer_crisp_rvfw5": dict(
+            recon_loss="chamfer", m_per_sub=(94, 108, 5, 147), normalize_coords=True,
+            lr_encoder=1e-3, lr_decoder=1e-3,
+            n_epochs=300, alpha_start=0.0, alpha_warmup=20,
+            dataset_length=16384, min_epochs=120, early_stopping_patience=40,
+            run_tag="chamfer_crisp_rvfw5",
+        ),
         # dwc_crisp — the crisp config (per-substructure budgets + coordinate
         # normalization + long training) but with density-WEIGHTED Chamfer instead
         # of plain Chamfer, targeting the sparse RVFW / RV-outflow tube that hold
