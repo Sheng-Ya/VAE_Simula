@@ -27,8 +27,17 @@ from datasets.point_cloud_dataset import PointCloudDataset  # noqa: E402
 from models import PointVAE  # noqa: E402
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-LABELS = [1.0, 2.0, 3.0, 4.0]
-NAMES = {1.0: "LV", 2.0: "RV", 3.0: "RVFW", 4.0: "EPI"}
+# Substructure name schemes: 4-label atlas, or the RVFW-merged 3-label MVD scheme
+# (RVFW folded into RV -> {1=LV, 2=RV+free wall, 3=EPI}). Picked per-run from the
+# checkpoint's merge_rvfw / substructure_labels config.
+NAMES_4 = {1.0: "LV", 2.0: "RV", 3.0: "RVFW", 4.0: "EPI"}
+NAMES_3 = {1.0: "LV", 2.0: "RV", 3.0: "EPI"}
+
+
+def scheme(merge_rvfw: bool) -> tuple[list[float], dict[float, str]]:
+    """(labels, names) for the merged 3-label or the full 4-label scheme."""
+    names = NAMES_3 if merge_rvfw else NAMES_4
+    return list(names), names
 
 
 def sub_pts(t: torch.Tensor, b: int, label: float) -> torch.Tensor:
@@ -48,22 +57,23 @@ def nn_sq(pred: torch.Tensor, target: torch.Tensor) -> tuple[torch.Tensor, torch
 
 
 def as_list(dense):
-    return [dense[:, i] for i in range(4)] if torch.is_tensor(dense) else dense
+    return ([dense[:, i] for i in range(dense.shape[1])]
+            if torch.is_tensor(dense) else dense)
 
 
 @torch.no_grad()
-def evaluate(model: PointVAE, loader: DataLoader) -> dict:
+def evaluate(model: PointVAE, loader: DataLoader, labels: list, names: dict) -> dict:
     model.eval()
-    cov = {n: [] for n in NAMES.values()}
-    prec = {n: [] for n in NAMES.values()}
-    spread = {n: dict(pred_r=0.0, gt_r=0.0, nb=0) for n in NAMES.values()}
-    pred_n = {n: 0 for n in NAMES.values()}
+    cov = {n: [] for n in names.values()}
+    prec = {n: [] for n in names.values()}
+    spread = {n: dict(pred_r=0.0, gt_r=0.0, nb=0) for n in names.values()}
+    pred_n = {n: 0 for n in names.values()}
     for ed, es in loader:
         ed, es = ed.to(DEVICE), es.to(DEVICE)
         _, dense, _, _ = model(ed)
         dense = as_list(dense)
-        for i, label in enumerate(LABELS):
-            n = NAMES[label]
+        for i, label in enumerate(labels):
+            n = names[label]
             tgt = stack_sub(es, label)  # (B, Q, 3)
             pred = dense[i]  # (B, P, 3)
             pred_n[n] = pred.shape[1]
@@ -77,7 +87,7 @@ def evaluate(model: PointVAE, loader: DataLoader) -> dict:
             spread[n]["gt_r"] += gt_r
             spread[n]["nb"] += 1
     out = {}
-    for n in NAMES.values():
+    for n in names.values():
         c = torch.cat(cov[n])
         p = torch.cat(prec[n])
         out[n] = dict(
@@ -100,11 +110,13 @@ def load_model(ckpt_path: Path) -> tuple[PointVAE, dict]:
     m_per_sub = cfg.get("m_per_sub")
     m = tuple(m_per_sub) if m_per_sub else cfg.get("m", 256)
     normalize = cfg.get("normalize_coords", False)
-    ds0 = PointCloudDataset("data/", length=1, seed=0)
+    merge = bool(cfg.get("merge_rvfw", False))
+    ds0 = PointCloudDataset("data/", length=1, seed=0, merge_rvfw=merge)
     n_points = ds0[0][0].shape[-1]
     model = PointVAE(n_points=n_points, latent_dim=ld, m=m, normalize=normalize).to(DEVICE)
     model.load_state_dict(ckpt["model_state_dict"])
-    return model, dict(epoch=ckpt.get("epoch"), latent_dim=ld, m=m, normalize=normalize)
+    return model, dict(epoch=ckpt.get("epoch"), latent_dim=ld, m=m,
+                       normalize=normalize, merge_rvfw=merge)
 
 
 def main() -> None:
@@ -112,18 +124,20 @@ def main() -> None:
         "checkpoints/2026-07-21_1956_chamfer_crisp/best.pt")
     print(f"device={DEVICE}\nckpt={ckpt}\n")
     model, info = load_model(ckpt)
+    labels, names = scheme(info["merge_rvfw"])
     print(f"epoch={info['epoch']}  latent_dim={info['latent_dim']}  "
-          f"m={info['m']}  normalize={info['normalize']}\n")
+          f"m={info['m']}  normalize={info['normalize']}  "
+          f"merge_rvfw={info['merge_rvfw']}\n")
 
-    ds = PointCloudDataset("data/", length=384, seed=42)
+    ds = PointCloudDataset("data/", length=384, seed=42, merge_rvfw=info["merge_rvfw"])
     loader = DataLoader(ds, batch_size=8, shuffle=False)
     es0 = ds[0][1]
-    gt_counts = {NAMES[l]: int((es0[3] == l).sum()) for l in LABELS}
+    gt_counts = {names[l]: int((es0[3] == l).sum()) for l in labels}
 
-    res = evaluate(model, loader)
+    res = evaluate(model, loader, labels, names)
     print(f"{'sub':5s} {'GTpts':>6s} {'predPts':>7s} {'coverRMS':>8s} "
           f"{'precRMS':>8s} {'covMed':>7s} {'covP90':>7s} {'spread':>7s}")
-    for n in NAMES.values():
+    for n in names.values():
         r = res[n]
         print(f"{n:5s} {gt_counts[n]:6d} {r['pred_n']:7d} {r['cover_rms']:8.2f} "
               f"{r['prec_rms']:8.2f} {r['cover_med']:7.2f} {r['cover_p90']:7.2f} "

@@ -46,12 +46,22 @@ class TrainConfig:
         m: Number of coarse decoder patches per substructure (uniform). The dense
             output has ``m * 16`` points per substructure. Ignored when
             ``m_per_sub`` is set.
-        m_per_sub: Optional length-4 per-substructure coarse patch budget
-            ``(LV, RV, RVFW, EPI)`` — set this to stop over-generating points on
-            sparse/thin structures (crispness lever #2). ``m_i * 16`` should
-            roughly match each substructure's GT point count (LV~1500, RV~1724,
-            RVFW~78, EPI~2358). When set, the decoder/loss operate on per-
-            substructure lists. Defaults to None (uniform ``m``).
+        m_per_sub: Optional per-substructure coarse patch budget — set this to
+            stop over-generating points on sparse/thin structures (crispness
+            lever #2). ``m_i * 16`` should roughly match each substructure's GT
+            point count. Length 4 for the atlas scheme ``(LV, RV, RVFW, EPI)``
+            (LV~1500, RV~1724, RVFW~78, EPI~2358); length 3 for the RVFW-merged
+            MVD scheme ``(LV, RV+FW, EPI)`` (~1500, ~1802, ~2358 -> 94, 113, 147).
+            When set, the decoder/loss operate on per-substructure lists. Must be
+            the same length as ``substructure_labels``. Defaults to None (uniform).
+        merge_rvfw: If True, the dataset folds the RV free wall into the RV label
+            (RVFW 3 -> RV 2, EPI 4 -> 3) to match the 3-label MVD disease cohort.
+            Pair with ``substructure_labels=(1.0, 2.0, 3.0)`` and a length-3
+            ``m_per_sub``. See memory mvd-data-ingestion. Defaults to False.
+        substructure_labels: The label values the loss iterates over, in the same
+            order as the decoder's per-substructure outputs / ``m_per_sub``.
+            ``(1.0, 2.0, 3.0, 4.0)`` for the 4-label atlas; ``(1.0, 2.0, 3.0)``
+            for the RVFW-merged 3-label scheme. Defaults to the 4-label atlas.
         normalize_coords: If True, per-sample centre + unit-max-radius
             normalization of the input before the encoder, with decoder output
             rescaled back to mm (crispness lever #3). Defaults to False.
@@ -111,6 +121,8 @@ class TrainConfig:
     lr_factor: float = 0.5
     m: int = 256
     m_per_sub: Tuple[int, ...] | None = None
+    merge_rvfw: bool = False
+    substructure_labels: Tuple[float, ...] = (1.0, 2.0, 3.0, 4.0)
     normalize_coords: bool = False
     latent_dim: int = 16
     n_sub_points: int = 64

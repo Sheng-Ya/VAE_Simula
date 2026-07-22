@@ -7,9 +7,11 @@ coarse and dense point clouds.
 
 - a single ``int`` — uniform patch count for all 4 substructures. Outputs are
   stacked **tensors** ``(B, 4, m, 3)`` / ``(B, 4, m*16, 3)`` (backward compatible).
-- a length-4 sequence ``(m_LV, m_RV, m_RVFW, m_EPI)`` — a per-substructure point
-  budget so sparse/thin structures (e.g. RVFW) are not over-generated. Outputs
-  are **lists** of 4 tensors ``(B, m_i, 3)`` / ``(B, m_i*16, 3)``. This is the
+- a length-``S`` sequence (one budget per substructure; ``S=4`` for the
+  ``(m_LV, m_RV, m_RVFW, m_EPI)`` atlas scheme, ``S=3`` for the RVFW-merged scheme
+  matching the MVD cohort) — a per-substructure point budget so sparse/thin
+  structures (e.g. RVFW) are not over-generated. Outputs are **lists** of ``S``
+  tensors ``(B, m_i, 3)`` / ``(B, m_i*16, 3)``. This is the
   "per-substructure point budgets" crispness lever (memory
   ``reconstruction-diagnosis`` #2): the old uniform ``m*16`` emitted ~2048 points
   for the 78-point RVFW (26× over), so surplus points sprayed off the thin sheet
@@ -55,20 +57,23 @@ class PointCloudDecoder(nn.Module):
     def __init__(self, latent_dim: int = 16, m: int | Sequence[int] = 256) -> None:
         super().__init__()
         self._latent_dim = latent_dim
-        self._n_sub = N_SUBSTRUCTURES
         self._grid_size = 4
         self._grid_points = self._grid_size**2  # 16 points per patch
 
         if isinstance(m, int):
+            # Uniform int -> the default 4-substructure scheme (backward compatible).
             self._uniform = True
+            self._n_sub = N_SUBSTRUCTURES
             self._m_list = [m] * self._n_sub
         else:
+            # Per-substructure budget: the number of substructures is the sequence
+            # length (4 for the LV/RV/RVFW/EPI atlas scheme, 3 for the RVFW-merged
+            # scheme that matches the MVD cohort — see memory mvd-data-ingestion).
             m_list = list(m)
-            if len(m_list) != self._n_sub:
-                raise ValueError(
-                    f"m must be an int or a length-{self._n_sub} sequence, got {m}"
-                )
+            if len(m_list) < 1:
+                raise ValueError(f"m must be an int or a non-empty sequence, got {m}")
             self._uniform = False
+            self._n_sub = len(m_list)
             self._m_list = m_list
         #: Uniform patch count (only meaningful when ``m`` was an int).
         self._m = self._m_list[0] if self._uniform else None

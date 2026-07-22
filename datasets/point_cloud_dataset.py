@@ -112,6 +112,11 @@ class PointCloudDataset(Dataset):
             (only used when ``cache=True``). 0 or 1 = serial (default). Higher
             values parallelise the CPU-bound atlas back-projection across cores
             (capped to ``os.cpu_count()``); results are bit-identical to serial.
+        merge_rvfw: If True, fold the RV free wall label (3) into the RV label (2)
+            and shift EPI (4) to 3, giving the 3-label scheme
+            ``{1=LV, 2=RV+free wall, 3=EPI}`` that matches the MVD disease cohort.
+            Defaults to False (keep the 4-label atlas scheme). See memory
+            mvd-data-ingestion.
 
     Raises:
         ValueError: If ``n_points`` exceeds the structural point count.
@@ -125,6 +130,7 @@ class PointCloudDataset(Dataset):
         seed: int | None = None,
         cache: bool = False,
         cache_workers: int = 0,
+        merge_rvfw: bool = False,
     ) -> None:
         data_dir = Path(data_dir)
 
@@ -139,6 +145,15 @@ class PointCloudDataset(Dataset):
         self._structural_mask, self._structural_labels = self._build_mask(
             self._atlas_path, n_modes
         )
+
+        # Optionally fold the RV free wall into the RV label to match the MVD
+        # disease cohort (biv-me VTK embeds the free wall in the RV). The points
+        # are kept; only the label channel is remapped to {1=LV, 2=RV+FW, 3=EPI}.
+        # Done here (before caching) so every downstream path — serial _generate
+        # and the parallel cache workers — uses the merged labels. See memory
+        # mvd-data-ingestion.
+        if merge_rvfw:
+            self._structural_labels = self._merge_rvfw_labels(self._structural_labels)
 
         n_structural = int(self._structural_mask.sum())
         if n_points is not None and n_points > n_structural:
@@ -205,6 +220,21 @@ class PointCloudDataset(Dataset):
         mask = np.isin(ref_labels, list(STRUCTURAL_LABELS))
         labels = ref_labels[mask].astype(np.float32)
         return mask, labels
+
+    @staticmethod
+    def _merge_rvfw_labels(labels: np.ndarray) -> np.ndarray:
+        """Remap the 4-label atlas scheme to the 3-label MVD scheme.
+
+        The MVD disease cohort (biv-me VTK) embeds the RV free wall in the RV
+        label, so the two datasets must match. Fold RVFW(3) into RV(2), then shift
+        EPI(4) down to 3 for a contiguous ``{1=LV, 2=RV+free wall, 3=EPI}``. Both
+        conditions read the original array so the order of the two remaps is
+        irrelevant. Points are unchanged; only the label channel is relabelled.
+        """
+        merged = labels.copy()
+        merged[labels == 3.0] = 2.0  # RVFW -> RV
+        merged[labels == 4.0] = 3.0  # EPI  -> 3 (contiguous)
+        return merged
 
     @staticmethod
     def _build_tensor(

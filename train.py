@@ -95,7 +95,11 @@ class Trainer:
             seed=config.seed,
             cache=config.cache,
             cache_workers=config.cache_workers,
+            merge_rvfw=config.merge_rvfw,
         )
+        # Substructure labels the loss iterates over (order matches the decoder's
+        # per-substructure outputs / m_per_sub): 4 for the atlas, 3 for RVFW-merged.
+        self._labels = [float(l) for l in config.substructure_labels]
         n_val = max(1, len(dataset) // 10)
         n_train = len(dataset) - n_val
         train_ds, val_ds = torch.utils.data.random_split(
@@ -307,19 +311,20 @@ class Trainer:
         """
         coarse, dense, mu, logvar = self.model(ed)
 
-        # The decoder returns tensors (B, 4, P, 3) for a uniform m, or per-
+        # The decoder returns tensors (B, S, P, 3) for a uniform m, or per-
         # substructure lists for a per-substructure budget. Normalise to lists.
+        # S is the substructure count (4 for the atlas, 3 for RVFW-merged).
         if torch.is_tensor(dense):
-            coarse = [coarse[:, i, :, :] for i in range(4)]
-            dense = [dense[:, i, :, :] for i in range(4)]
+            coarse = [coarse[:, i, :, :] for i in range(coarse.shape[1])]
+            dense = [dense[:, i, :, :] for i in range(dense.shape[1])]
 
         targets = []
-        for label in [1.0, 2.0, 3.0, 4.0]:
+        for label in self._labels:
             batch_pts = [es[b, :3, es[b, 3, :] == label].T for b in range(es.shape[0])]
             targets.append(torch.stack(batch_pts, dim=0))
 
         recon = torch.tensor(0.0, device=self.device)
-        for i in range(4):
+        for i in range(len(self._labels)):
             recon += self._recon_fn(coarse[i], targets[i])
             recon += alpha * self._recon_fn(dense[i], targets[i])
 
@@ -509,6 +514,41 @@ def main() -> None:
             n_epochs=400, alpha_start=0.0, alpha_warmup=20,
             dataset_length=16384, min_epochs=150, early_stopping_patience=60,
             run_tag="chamfer_crisp",
+        ),
+        # chamfer_crisp_3label — the crisp recipe on the 3-LABEL scheme that
+        # matches the MVD disease cohort (biv-me VTK folds the RV free wall into
+        # the RV label). The dataset merges RVFW(3)->RV(2), EPI(4)->3, giving
+        # {1=LV, 2=RV+free wall, 3=EPI}. Budgets ≈ GT/16: LV 1500->94,
+        # RV+FW (1724+78=1802)->113, EPI 2358->147. Plain Chamfer + coordinate
+        # normalization, from scratch. This SUPERSEDES the 4-label chamfer_crisp /
+        # rvfw5 as the pipeline-relevant healthy model (a 4-label model can't be
+        # applied to 3-label MVD data). beta_max=0.01 (recon-optimal / ~AE latent,
+        # for reconstruction-error OOD). See memory mvd-data-ingestion.
+        "chamfer_crisp_3label": dict(
+            recon_loss="chamfer",
+            merge_rvfw=True, substructure_labels=(1.0, 2.0, 3.0),
+            m_per_sub=(94, 113, 147), normalize_coords=True,
+            lr_encoder=1e-3, lr_decoder=1e-3,
+            n_epochs=300, alpha_start=0.0, alpha_warmup=20,
+            dataset_length=16384, min_epochs=120, early_stopping_patience=40,
+            beta_max=0.01,
+            run_tag="chamfer_crisp_3label",
+        ),
+        # Same as chamfer_crisp_3label but beta_max=0.1 — a MORE regularized latent
+        # for the latent-space OOD metric. At beta=0.01 the KL is ~off so the model
+        # is essentially a plain autoencoder with an unconstrained latent (fine for
+        # reconstruction-error OOD, unusable for latent-distance OOD); Beetz used
+        # 0.2 for a disentangled latent. Expect slightly worse reconstruction, a
+        # usable latent. Train both and compare recon vs latent quality.
+        "chamfer_crisp_3label_b1": dict(
+            recon_loss="chamfer",
+            merge_rvfw=True, substructure_labels=(1.0, 2.0, 3.0),
+            m_per_sub=(94, 113, 147), normalize_coords=True,
+            lr_encoder=1e-3, lr_decoder=1e-3,
+            n_epochs=300, alpha_start=0.0, alpha_warmup=20,
+            dataset_length=16384, min_epochs=120, early_stopping_patience=40,
+            beta_max=0.1,
+            run_tag="chamfer_crisp_3label_b1",
         ),
         # chamfer_crisp_rvfw5 — ISOLATE the RVFW-budget change. `dwc_crisp`
         # bundled two edits vs chamfer_crisp (density-weighted Chamfer AND RVFW
