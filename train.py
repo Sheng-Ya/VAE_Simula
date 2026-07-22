@@ -527,7 +527,7 @@ def main() -> None:
         "dwc_crisp": dict(
             recon_loss="density_weighted_chamfer", dwc_radius=5.0, dwc_power=1.0,
             m_per_sub=(94, 108, 5, 147), normalize_coords=True,
-            lr_encoder=1e-3, lr_decoder=1e-3, batch_size=80,
+            lr_encoder=1e-3, lr_decoder=1e-3,  # batch_size inherits base (64)
             n_epochs=300, alpha_start=0.0, alpha_warmup=20,
             dataset_length=16384, min_epochs=120, early_stopping_patience=40,
             run_tag="dwc_crisp",
