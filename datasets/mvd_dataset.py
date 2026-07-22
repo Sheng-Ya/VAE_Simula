@@ -181,12 +181,20 @@ def load_patient(
 
 
 def patient_dirs(root: str | Path) -> list[Path]:
-    """Patient sub-folders under ``root`` (or ``[root]`` if it holds vtk files)."""
+    """Patient sub-folders under ``root``.
+
+    Prefers vtk-containing sub-folders (the cohort layout: one folder per patient),
+    so stray ``*.vtk`` files sitting loose in ``root`` are ignored when sub-folders
+    exist. Only if there are NO such sub-folders is ``root`` itself treated as a
+    single patient folder (so pointing directly at one patient's dir still works).
+    """
     root = Path(root)
+    dirs = [d for d in root.iterdir() if d.is_dir() and any(d.glob("*.vtk"))]
+    if dirs:
+        return sorted(dirs, key=lambda d: (len(d.name), d.name))
     if any(root.glob("*.vtk")):
         return [root]
-    dirs = [d for d in root.iterdir() if d.is_dir() and any(d.glob("*.vtk"))]
-    return sorted(dirs, key=lambda d: (len(d.name), d.name))
+    return []
 
 
 def iter_patients(root: str | Path, target_counts: dict[float, int] | None = None,
@@ -214,14 +222,22 @@ def _main() -> None:
     print(f"{len(pds)} patient(s)  target_counts={tc}  align={align}\n")
     print(f"{'patient':>8s} {'ED':>3s} {'ES':>3s} {'align°':>6s} {'ed_shape':>12s} "
           f"{'es_shape':>12s}  per-label counts")
+    bad = []
     for pd in pds:
-        ed, es, meta = load_patient(pd, target_counts=tc, align=align)
+        try:
+            ed, es, meta = load_patient(pd, target_counts=tc, align=align)
+        except Exception as e:  # noqa: BLE001 - report the bad folder, keep going
+            bad.append(pd.name)
+            print(f"{pd.name:>8s}  !! SKIP  {type(e).__name__}: {e}")
+            continue
         print(f"{meta['patient']:>8s} {meta['ed_frame']:>3d} {meta['es_frame']:>3d} "
               f"{str(meta['align_angle']):>6s} "
               f"{str(tuple(ed.shape)):>12s} {str(tuple(es.shape)):>12s}  "
               f"{meta['counts']}")
-    print("\nPaste this back. If ed/es shapes, labels {1,2,3}, and ES frames look "
-          "sensible, the loader is good and I'll write the OOD scoring next.")
+    if bad:
+        print(f"\n{len(bad)} folder(s) failed to load: {bad}")
+    print("\nPaste this back. Check: per-label counts IDENTICAL across all patients, "
+          "ES frame not 0/last, align° in ~3-20 deg, and no SKIP lines.")
 
 
 if __name__ == "__main__":
