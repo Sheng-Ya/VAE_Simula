@@ -510,6 +510,28 @@ def main() -> None:
             dataset_length=16384, min_epochs=150, early_stopping_patience=60,
             run_tag="chamfer_crisp",
         ),
+        # dwc_crisp — the crisp config (per-substructure budgets + coordinate
+        # normalization + long training) but with density-WEIGHTED Chamfer instead
+        # of plain Chamfer, targeting the sparse RVFW / RV-outflow tube that hold
+        # `chamfer_crisp` back (its two worst substructures). Two changes vs
+        # chamfer_crisp, both loss/config-only (NO decoder rewrite):
+        #   * recon_loss=density_weighted_chamfer (up-weights sparse GT points by
+        #     inverse local density; a reliable mild Pareto win as a fine-tune —
+        #     2.62->2.59mm — but never yet combined with the budgets+normalization).
+        #   * RVFW budget 8->5 (dense 128->80 ≈ GT 78): removes the residual ~1.6x
+        #     over-generation on the thinnest sheet. NB 5 coarse patches is few for
+        #     FoldingNet — if RVFW coverage regresses, bump back toward 6-8.
+        # From scratch (RVFW head size differs from chamfer_crisp -> no resume).
+        # Loss stays mm-scale (normalize rescales output to mm) so beta/alpha and
+        # dwc_radius (mm) are unchanged. Evaluate with scripts/analyze_crisp_run.py.
+        "dwc_crisp": dict(
+            recon_loss="density_weighted_chamfer", dwc_radius=5.0, dwc_power=1.0,
+            m_per_sub=(94, 108, 5, 147), normalize_coords=True,
+            lr_encoder=1e-3, lr_decoder=1e-3, batch_size=80,
+            n_epochs=300, alpha_start=0.0, alpha_warmup=20,
+            dataset_length=16384, min_epochs=120, early_stopping_patience=40,
+            run_tag="dwc_crisp",
+        ),
         # Exp #3 — plain Chamfer from scratch. Current best (~2.6mm, un-deflated):
         # its gradient GROWS with distance, which pulled the deflated RV out.
         "chamfer": dict(
