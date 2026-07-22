@@ -69,7 +69,7 @@ def load_model(ckpt_path: Path, n_points: int):
     ).to(DEVICE)
     model.load_state_dict(ck["model_state_dict"])
     model.eval()
-    return model, ck.get("epoch")
+    return model, ck.get("epoch"), cfg.get("run_tag", "crisp")
 
 
 def draw_3d(ax, get_pts, title, density_match=None):
@@ -89,7 +89,7 @@ def draw_3d(ax, get_pts, title, density_match=None):
     ax.set_axis_off()
 
 
-def plot_beetz(ed, es, pred_list, epoch, out: Path):
+def plot_beetz(ed, es, pred_list, epoch, out: Path, label: str = "chamfer_crisp"):
     b = SAMPLE
     order = [1.0, 2.0, 3.0, 4.0]
     ed_gt = {l: sub_np(ed, b, l) for l, *_ in SUBS}
@@ -121,7 +121,7 @@ def plot_beetz(ed, es, pred_list, epoch, out: Path):
         lim(-55, 55)
     ax4.set_axis_off()
 
-    fig.suptitle(f"Beetz-style reconstruction — chamfer_crisp (epoch {epoch}), sample {SAMPLE}",
+    fig.suptitle(f"Beetz-style reconstruction — {label} (epoch {epoch}), sample {SAMPLE}",
                  fontsize=13)
     plt.tight_layout()
     plt.savefig(out, dpi=150, bbox_inches="tight")
@@ -218,14 +218,14 @@ def main():
 
     ds = PointCloudDataset("data/", length=384, seed=42)
     loader = DataLoader(ds, batch_size=8, shuffle=False)
-    model, epoch = load_model(ckpt, ds[0][0].shape[-1])
+    model, epoch, tag = load_model(ckpt, ds[0][0].shape[-1])
 
     ed, es = next(iter(loader))
     with torch.no_grad():
         _, dense, _, _ = model(ed.to(DEVICE))
     pred_list = as_list(dense)
 
-    plot_beetz(ed, es, pred_list, epoch, out_dir / "beetz_style.png")
+    plot_beetz(ed, es, pred_list, epoch, out_dir / "beetz_style.png", label=tag)
     plot_honest(es, pred_list, out_dir / "recon_honest.png")
     plot_per_sub(es, pred_list, out_dir / "per_substructure.png",
                  out_dir / "metrics.txt")
