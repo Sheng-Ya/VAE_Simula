@@ -483,7 +483,7 @@ def main() -> None:
     # Architecture + data settings shared by every experiment.
     base = dict(
         device="cuda",
-        latent_dim=48,  # sweep: was 32 — probing the active-units elbow (run beta=0.1)
+        latent_dim=32,
         m=128,  # dense = m*16 = 2048 pts/substructure (GT counts 78-2358).
         dataset_length=4096,
         cache=True,  # precompute dataset in RAM once -> epochs near-instant.
@@ -549,6 +549,36 @@ def main() -> None:
             dataset_length=16384, min_epochs=120, early_stopping_patience=40,
             beta_max=0.1,
             run_tag="chamfer_crisp_3label_b1",
+        ),
+        # Latent-dimension SWEEP on the beta=0.1 (latent-OOD) recipe, to locate the
+        # active-units elbow. At z=32 ALL 32 dims are active (memory latent_activity:
+        # participation ratio ~25, no collapse) -> the model is capacity-limited, so
+        # we can only find the elbow by probing from ABOVE. Each entry is identical to
+        # chamfer_crisp_3label_b1 except latent_dim (+ a self-labelling run_tag), so
+        # the checkpoint folders are unambiguous. From scratch (encoder mu/logvar and
+        # decoder head widths differ -> no resume). Run at beta=0.1, NOT 0.01 (the
+        # near-AE gives a fuzzy elbow). Evaluate each with scripts/latent_activity.py
+        # (active count / effective dim) + scripts/analyze_crisp_run.py (recon); the
+        # decisive test is OOD separation (scripts/ood_score.py), not healthy recon.
+        "chamfer_crisp_3label_b1_z48": dict(
+            recon_loss="chamfer",
+            merge_rvfw=True, substructure_labels=(1.0, 2.0, 3.0),
+            m_per_sub=(94, 113, 147), normalize_coords=True,
+            lr_encoder=1e-3, lr_decoder=1e-3,
+            n_epochs=300, alpha_start=0.0, alpha_warmup=20,
+            dataset_length=16384, min_epochs=120, early_stopping_patience=40,
+            beta_max=0.1, latent_dim=48,
+            run_tag="chamfer_crisp_3label_b1_z48",
+        ),
+        "chamfer_crisp_3label_b1_z64": dict(
+            recon_loss="chamfer",
+            merge_rvfw=True, substructure_labels=(1.0, 2.0, 3.0),
+            m_per_sub=(94, 113, 147), normalize_coords=True,
+            lr_encoder=1e-3, lr_decoder=1e-3,
+            n_epochs=300, alpha_start=0.0, alpha_warmup=20,
+            dataset_length=16384, min_epochs=120, early_stopping_patience=40,
+            beta_max=0.1, latent_dim=64,
+            run_tag="chamfer_crisp_3label_b1_z64",
         ),
         # chamfer_crisp_rvfw5 — ISOLATE the RVFW-budget change. `dwc_crisp`
         # bundled two edits vs chamfer_crisp (density-weighted Chamfer AND RVFW
