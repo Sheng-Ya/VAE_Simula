@@ -483,7 +483,7 @@ def main() -> None:
     # Architecture + data settings shared by every experiment.
     base = dict(
         device="cuda",
-        latent_dim=32,
+        latent_dim=48,  # sweep: was 32 — probing the active-units elbow (run beta=0.1)
         m=128,  # dense = m*16 = 2048 pts/substructure (GT counts 78-2358).
         dataset_length=4096,
         cache=True,  # precompute dataset in RAM once -> epochs near-instant.
@@ -600,7 +600,7 @@ def main() -> None:
             run_tag="chamfer",
         ),
         # Density-weighted Chamfer fine-tune FROM the Chamfer best. Re-weights the
-        # coverage term by inverse GT density so the sparse SVC/RV-outflow tube and
+        # coverage term by inverse GT density so the sparse RV outflow tract (RVOT) and
         # thin RVFW get their share of the point budget — attacking the density
         # bias WITHOUT EMD's global blur (EMD fine-tune regressed coverage
         # 2.6->3.9mm; see memory reconstruction-diagnosis). Low LR / short: refine
@@ -615,7 +615,7 @@ def main() -> None:
             run_tag="dwc_finetune",
         ),
         # EMD fine-tune FROM the Chamfer checkpoint. EMD's near-bijective matching
-        # forces coverage of sparse regions (SVC tube, RVFW). eps=40 — NOT the
+        # forces coverage of sparse regions (RVOT, RVFW). eps=40 — NOT the
         # 0.05 default, which doesn't converge at mm scale (scripts/check_emd_eps).
         # Low LR + few epochs to refine, not overwrite, the Chamfer solution;
         # batch cut for EMD's O(P*Q) cost.
