@@ -52,15 +52,9 @@ cd VAE_Simula
 uv sync
 ```
 
-On a Blackwell GPU (RTX 5090, sm_120) the committed cu126 PyTorch pin has no compatible
-kernels and fails with *no kernel image available*. Change `cu126` to `cu128` in
-`pyproject.toml`, re-run `uv sync`, and keep the edit local with
-`git update-index --skip-worktree pyproject.toml`. Verify with a real GPU operation, not
-just `torch.cuda.is_available()`.
+On a Blackwell GPU (RTX 5090, sm_120)
 
 ## Data
-
-Neither dataset is in version control, and neither are the trained checkpoints.
 
 | Not in git | Where it is | Needed for |
 |---|---|---|
@@ -70,7 +64,7 @@ Neither dataset is in version control, and neither are the trained checkpoints.
 
 Healthy shapes come from the UK Biobank biventricular atlas
 (<https://www.cardiacatlas.org/biventricular-modes/>), generated through the `ukb-atlas`
-package — please cite appropriately.
+package
 
 ## Usage
 
@@ -104,16 +98,13 @@ uv run scripts/ood_score.py --mvd-root datasets/VTK_MVD
 ```
 
 `scripts/` holds 15 current tools; `scripts/legacy/` holds the superseded ones, with a
-README explaining why each group was retired. Nothing outside `legacy/` imports anything
-inside it.
+README explaining why each group was retired.
 
 ### Tests
 
 ```bash
 uv run pytest tests/
 ```
-
-200 tests. One fails on Windows because it assumes a POSIX `/tmp`.
 
 ## Dataset structure
 
