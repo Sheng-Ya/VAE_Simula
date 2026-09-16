@@ -23,8 +23,17 @@ datasets/_orient_check*.png
 datasets/credentials.json
 datasets/token.json
 
-# Machine-local Claude Code settings (permissions allowlist)
-.claude/settings.local.json
+# Machine-local Claude Code settings and slash commands
+.claude/
+
+# Office lock files, and the timestamped backups of the hand-edited Word
+# documents. The documents themselves are tracked; their backups are not.
+~$*
+*.BACKUP*.docx
+*.BACKUP*.pptx
+* - Copy*.docx
+*.post-cleanup-*.docx
+*.recovered-*.docx
 
 ### macOS ###
 # General
