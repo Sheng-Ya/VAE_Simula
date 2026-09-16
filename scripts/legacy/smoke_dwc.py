@@ -1,6 +1,6 @@
 """Smoke-test the density-weighted Chamfer fine-tune: resume from a Chamfer
 checkpoint, train a few epochs, and confirm it runs (no OOM), the loss is sane,
-and the sparse regions (RV outflow/SVC tube, thin RVFW) get BETTER coverage
+and the sparse regions (RV outflow tract / RVOT, thin RVFW) get BETTER coverage
 without wrecking the dense bulk. Run from repo root, PYTHONPATH=.
 """
 from __future__ import annotations
@@ -35,7 +35,7 @@ def metrics(model, loader):
                 g = sub(es, b, l).to(DEVICE)
                 c = torch.cdist(g, dense[b, i]).min(1).values
                 cov[NAMES[l]].append(c)
-                if l == 2.0:  # RV holds the outflow/SVC tube at high z
+                if l == 2.0:  # RV holds the outflow tract (RVOT) at high z
                     z = g[:, 2]
                     thr = torch.quantile(z, 0.85)
                     tube.append(c[z > thr])

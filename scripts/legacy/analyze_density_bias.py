@@ -1,6 +1,6 @@
 """Does the model reconstruct sparse/thin regions worse than the dense bulk?
 Correlates each GT point's reconstruction error (coverage) with its local point
-density, and checks the RV outflow/SVC tube (high-z) vs the RV bulk.
+density, and checks the RV outflow tract / RVOT (high-z) vs the RV bulk.
 Run from repo root with PYTHONPATH=repo root.
 """
 from __future__ import annotations
@@ -44,7 +44,7 @@ def main():
             dens = (torch.cdist(g, g) < RADIUS).sum(1).float() - 1   # local density
             covers.append(cover.cpu())
             denss.append(dens.cpu())
-            if l == 2.0:  # RV holds the outflow/SVC tube at high z
+            if l == 2.0:  # RV holds the outflow tract (RVOT) at high z
                 rv_cover.append(cover.cpu())
                 rv_z.append(g[:, 2].cpu())
 
@@ -59,7 +59,7 @@ def main():
     rc = torch.cat(rv_cover).numpy()
     rz = torch.cat(rv_z).numpy()
     thr = np.percentile(rz, 85)
-    print(f"\nRV outflow/SVC tube (top 15% by height, z>{thr:.0f}mm):  "
+    print(f"\nRV outflow tract / RVOT (top 15% by height, z>{thr:.0f}mm):  "
           f"error {rc[rz > thr].mean():.2f} mm")
     print(f"RV bulk cavity wall (z<={thr:.0f}mm):                    "
           f"error {rc[rz <= thr].mean():.2f} mm")

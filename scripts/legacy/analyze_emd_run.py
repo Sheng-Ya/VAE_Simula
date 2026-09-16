@@ -7,7 +7,7 @@ synthetic set and prints, per substructure and overall:
   * precision RMS (pred -> GT, is the pred on-surface / not sprayed)
   * spread ratio  (pred mean radius / GT mean radius; <1 = deflated)
 plus the density-bias check (error vs local point density) and the
-RV outflow/SVC tube-vs-bulk error that motivated trying EMD.
+RV outflow tract (RVOT)-vs-bulk error that motivated trying EMD.
 
 Run from repo root:  .venv\\Scripts\\python.exe scripts\\analyze_emd_run.py
 """
@@ -133,7 +133,7 @@ def main():
         prec = np.sqrt(np.mean([gs[n]["p2t"] for n in gs]))
         print(f"  mean coverage RMS = {cover:.2f} mm   mean precision RMS = {prec:.2f} mm\n")
 
-    print("=== density bias (error vs local density) & RV outflow/SVC tube ===")
+    print("=== density bias (error vs local density) & RV outflow tract (RVOT) ===")
     for tag, (_, _, _, (quart, tube, bulk, thr)) in results.items():
         print(f"  {tag}:")
         for name, (d, e) in quart.items():

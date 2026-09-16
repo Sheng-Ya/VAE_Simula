@@ -96,7 +96,7 @@ loss_chamfer = vae_loss(dense, target_full, mu, logvar, recon="chamfer")
 Visualize a UKB atlas point cloud in 3D using matplotlib:
 
 ```bash
-uv run scripts/plot_point_cloud.py
+uv run scripts/legacy/plot_point_cloud.py
 ```
 
 ## Repository structure

@@ -36,6 +36,12 @@ class PointVAE(nn.Module):
         normalize: If True, per-sample centre + unit-max-radius normalization of
             the input xyz before encoding, with the decoder output rescaled back
             to mm. Defaults to False.
+
+    Note:
+        The normalization lives in ``forward``, not in the encoder. To obtain
+        latents from a ``normalize=True`` model, call ``model(x)`` — calling
+        ``model.encoder(x)`` feeds raw mm coordinates to weights fitted on
+        unit-scale inputs and silently returns wrong latents.
     """
 
     def __init__(

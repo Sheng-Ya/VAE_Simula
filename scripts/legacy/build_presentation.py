@@ -17,7 +17,7 @@ from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Emu, Inches, Pt
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 CK = ROOT / "checkpoints"
 OUT = ROOT / "SSCP_PointVAE_MVD_presentation.pptx"
 
@@ -553,14 +553,14 @@ slide(
     body=[
         ("302 — poor biv-me mesh fit: extreme on BOTH channels with uniform inflation + "
          "a 25° tilt → a pose/fitting artefact, not motion. Excluded.", {}),
-        ("173 — large anatomical SVC / outflow-tube outlier inflating RV/EPI (LV normal) "
+        ("173 — large anatomical RV-outflow-tract (RVOT) outlier inflating RV/EPI (LV normal) "
          "→ not a motion signal. Excluded.", {}),
         ("202 ≡ 203 — identical scores & alignment: a duplicate. One dropped.", {}),
         ("A frame-stepper tool (per-frame LV volume + interactive viewer) was built to "
          "verify ES picks; working cohort = 21 patients.", {"color": GREEN}),
     ],
     images=[img("ood_results", "patient_173.png")],
-    caption="Example per-patient view (173): overlay | local-error heatmap | error spread. Its RV/EPI error is a localized SVC outlier.",
+    caption="Example per-patient view (173): overlay | local-error heatmap | error spread. Its RV/EPI error is a localized RV-outflow-tract (RVOT) outlier.",
     notes="Shows scientific caution: we didn't just report 24/24. Two artefacts and a "
           "duplicate were removed on evidence, with tooling built to check ES-frame "
           "detection.",

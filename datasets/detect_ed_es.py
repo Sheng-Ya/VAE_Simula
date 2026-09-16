@@ -1,20 +1,21 @@
-"""Find ED/ES frames + confirm template consistency + check atlas orientation for
-the MVD VTK meshes, WITHOUT me reading the patient data (memory
-vtk-mvd-access-boundary). YOU run it; paste back the printed tables and eyeball
-the saved overlay PNG.
+"""Find ED/ES frames + confirm template consistency for the MVD VTK meshes,
+WITHOUT me reading the patient data (memory vtk-mvd-access-boundary). YOU run it;
+paste back the printed tables.
 
-For each patient it computes the LV_ENDOCARDIAL cavity volume across the 31 frames
+For each patient it computes the LV_ENDOCARDIAL cavity volume across every frame
 and reports ED (max volume) and ES (min volume), cross-checked against a convex-
 hull volume proxy (robust even if the endocardial surface is open at the valve
-plane). It also:
-  * confirms every structure has the SAME point count across ALL patients, and
-  * saves ``datasets/_orient_check.png`` overlaying a centred+unit-scaled MVD heart
-    against an atlas heart, so we can confirm they share the same anatomical
-    orientation (our model centres+scales the input but does NOT rotate it).
+plane). The max-volume ED is an independent check on the frame-0 ED convention the
+loader uses. It also confirms every structure has the SAME point count across ALL
+patients, which is the observable signature of a shared biv-me template.
 
-Needs pyvista (mesh IO + volume) and scipy (convex hull); matplotlib for the
-overlay (optional):
-    uv pip install pyvista scipy matplotlib
+Orientation is NOT checked here. The loader aligns every case into the atlas frame
+unconditionally (``align=True``), so there is no per-case decision to make; run
+``datasets/check_alignment.py`` for the per-patient rotation angles and the
+before/after residuals that verify the alignment worked.
+
+Needs pyvista (mesh IO + volume) and scipy (convex hull):
+    uv pip install pyvista scipy
 
 Usage:
     python datasets/detect_ed_es.py datasets/VTK_MVD          # all patients
@@ -33,7 +34,6 @@ NAME_RE = re.compile(r"^(?P<patient>.+?)_(?P<structure>.+)_(?P<index>\d+)\.vtk$"
 POINTS_RE = re.compile(rb"POINTS\s+(\d+)")
 LV = "LV_ENDOCARDIAL"
 STRUCTS = ("LV_ENDOCARDIAL", "RV_ENDOCARDIAL", "EPICARDIAL")
-REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def patient_dirs(root: Path) -> list[Path]:
@@ -125,81 +125,6 @@ def cross_patient_counts(pds: list[Path]) -> None:
         print(f"  {s:18s} {verdict}")
 
 
-def orientation_check(pds: list[Path], out_png: Path) -> None:
-    print("\n" + "=" * 68)
-    print("ORIENTATION CHECK  (atlas vs MVD, centred + unit-scaled)")
-    print("=" * 68)
-    try:
-        import numpy as np
-        import pyvista as pv
-    except ImportError:
-        print("  need numpy + pyvista — skipping.")
-        return
-
-    # MVD heart: patient 0, first frame, all three structures concatenated.
-    pd = pds[0]
-    parts = [pv.read(str(frames(pd, s)[0][1])).points for s in STRUCTS if frames(pd, s)]
-    mvd = np.concatenate(parts, axis=0)
-
-    # Atlas heart: a representative healthy sample (orientation is the same for all).
-    atlas = None
-    try:
-        sys.path.insert(0, str(REPO_ROOT))
-        from datasets.point_cloud_dataset import PointCloudDataset
-        ds = PointCloudDataset("data/", length=1, seed=0, merge_rvfw=True)
-        atlas = ds[0][0][:3].T.numpy()
-    except Exception as exc:  # noqa: BLE001
-        print(f"  could not load atlas sample ({exc}); plotting MVD only.")
-
-    def norm(p):
-        p = p - p.mean(0)
-        return p / (np.abs(p).max() or 1.0)
-
-    def extents(p):
-        pn = norm(p)
-        return pn.min(0), pn.max(0)
-
-    for name, pts in (("atlas", atlas), ("MVD  ", mvd)):
-        if pts is None:
-            continue
-        lo, hi = extents(pts)
-        span = hi - lo
-        print(f"  {name} centred+scaled extents  x={span[0]:.2f} y={span[1]:.2f} "
-              f"z={span[2]:.2f}  (largest axis = {'xyz'[int(np.argmax(span))]})")
-    print("  -> if atlas and MVD put the heart's long axis on the SAME coordinate "
-          "and\n     the overlay lines up, orientation is consistent (no rotation "
-          "needed).")
-
-    try:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-    except ImportError:
-        print("  matplotlib not installed — numeric check only, no PNG.")
-        return
-
-    mvdn = norm(mvd)
-    fig = plt.figure(figsize=(15, 5))
-    for k, (elev, azim) in enumerate([(10, -60), (10, 30), (90, -90)]):
-        ax = fig.add_subplot(1, 3, k + 1, projection="3d")
-        if atlas is not None:
-            an = norm(atlas)
-            ax.scatter(*an.T, s=2, c="tab:blue", alpha=0.3, label="atlas")
-        ax.scatter(*mvdn.T, s=2, c="tab:orange", alpha=0.3, label="MVD")
-        ax.view_init(elev=elev, azim=azim)
-        ax.set_box_aspect((1, 1, 1))
-        for lim in (ax.set_xlim, ax.set_ylim, ax.set_zlim):
-            lim(-1, 1)
-        if k == 0:
-            ax.legend(markerscale=3)
-        ax.set_title(f"elev={elev} azim={azim}")
-    fig.suptitle("Orientation: atlas (blue) vs MVD (orange), centred+unit-scaled")
-    plt.tight_layout()
-    plt.savefig(out_png, dpi=130)
-    plt.close(fig)
-    print(f"\n  Saved overlay -> {out_png}  (open it: do the two hearts line up?)")
-
-
 def main() -> None:
     if len(sys.argv) < 2:
         sys.exit("usage: python datasets/detect_ed_es.py <VTK_MVD-or-patient-folder>")
@@ -223,7 +148,6 @@ def main() -> None:
     results = [r for pd in pds if (r := report_patient(pd, pv, ConvexHull))]
 
     cross_patient_counts(pds)
-    orientation_check(pds, REPO_ROOT / "datasets" / "_orient_check.png")
 
     if results:
         disagree = [r["patient"] for r in results if not r["agree"]]

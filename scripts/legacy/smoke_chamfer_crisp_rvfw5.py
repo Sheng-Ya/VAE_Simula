@@ -1,9 +1,10 @@
-"""Smoke-test the `dwc_crisp` experiment end-to-end through the Trainer:
-density-weighted Chamfer on the crisp decoder (per-substructure budgets with
-RVFW=5 -> 80 pts + coordinate normalization). Confirms DWC wires through the
-list-output path without crashing, RVFW emits ~80 points (not 128/2048), and the
-loss decreases. Tiny dataset / few epochs — just a plumbing + sanity check.
-Run from repo root:  .venv\\Scripts\\python.exe scripts\\smoke_dwc_crisp.py
+"""Smoke-test the `chamfer_crisp_rvfw5` experiment end-to-end through the Trainer:
+plain Chamfer on the crisp decoder with the RVFW budget cut 8->5 (dense 128->80
+pts). This isolates the RVFW-budget change from `chamfer_crisp` (which uses RVFW=8
+-> 128 pts) and from `dwc_crisp` (which uses the density-weighted loss). Confirms
+plain Chamfer wires through the list-output path, RVFW emits 80 points, and the
+loss decreases. Tiny dataset / few epochs — plumbing + sanity check only.
+Run from repo root:  .venv\\Scripts\\python.exe scripts\\smoke_chamfer_crisp_rvfw5.py
 """
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from configs.train_config import TrainConfig  # noqa: E402
 from train import Trainer  # noqa: E402
@@ -47,12 +48,12 @@ def main() -> None:
     cfg = TrainConfig(
         device=DEVICE, latent_dim=32, dataset_length=256, cache=True,
         batch_size=16, beta_max=0.01, cycle_steps=25,
-        recon_loss="density_weighted_chamfer", dwc_radius=5.0, dwc_power=1.0,
+        recon_loss="chamfer",
         m_per_sub=(94, 108, 5, 147), normalize_coords=True,
         n_epochs=6, alpha_start=0.0, alpha_warmup=2, lr_encoder=1e-3, lr_decoder=1e-3,
-        checkpoint_dir="checkpoints/_smoke_dwc_crisp", run_tag="smoke",
+        checkpoint_dir="checkpoints/_smoke_chamfer_crisp_rvfw5", run_tag="smoke",
     )
-    print(f"=== dwc_crisp smoke (m_per_sub={cfg.m_per_sub}, "
+    print(f"=== chamfer_crisp_rvfw5 smoke (m_per_sub={cfg.m_per_sub}, "
           f"normalize={cfg.normalize_coords}, loss={cfg.recon_loss}) ===", flush=True)
     trainer = Trainer(cfg)
     first = last = None
@@ -66,11 +67,12 @@ def main() -> None:
     cov, pn = evaluate(trainer.model, trainer.val_loader)
     for n in NAMES.values():
         print(f"  {n:5s} pred_pts={pn[n]:5d}  coverage={cov[n]:.2f} mm")
-    shutil.rmtree("checkpoints/_smoke_dwc_crisp", ignore_errors=True)
+    shutil.rmtree("checkpoints/_smoke_chamfer_crisp_rvfw5", ignore_errors=True)
 
     assert pn["RVFW"] == 80, f"expected RVFW=80 pred pts, got {pn['RVFW']}"
     assert last < first, f"train_recon did not decrease ({first:.3f} -> {last:.3f})"
-    print("\nOK: DWC trains through the crisp list-output path; RVFW=80 pts; loss decreasing.")
+    print("\nOK: plain Chamfer trains through the crisp list-output path; "
+          "RVFW=80 pts; loss decreasing.")
 
 
 if __name__ == "__main__":

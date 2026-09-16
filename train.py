@@ -199,7 +199,6 @@ class Trainer:
                 f"'density_weighted_chamfer', or 'emd'."
             )
 
-        self._best_val_loss: float = float("inf")
         self._best_recon: float = float("inf")
         self._best_epoch: int = -1
         self._epochs_no_improve: int = 0
@@ -493,10 +492,14 @@ def main() -> None:
         cycle_steps=25,
     )
 
-    # Pick the experiment here, or override per-process with the VAE_EXPERIMENT
-    # env var (e.g. `VAE_EXPERIMENT=chamfer CUDA_VISIBLE_DEVICES=0 uv run python train.py`).
+    # The default is the production recipe, so a bare `uv run train.py` trains the
+    # model the OOD pipeline actually uses. Override per-process with the
+    # VAE_EXPERIMENT env var, e.g.
+    #   VAE_EXPERIMENT=chamfer_crisp_3label_b1 CUDA_VISIBLE_DEVICES=1 uv run python train.py
+    # Superseded experiments (dcd, chamfer, emd/dwc fine-tunes, dwc_crisp,
+    # chamfer_crisp_rvfw5) were removed at handover; see git history.
     # History + rationale: memory ``reconstruction-diagnosis``.
-    EXPERIMENT = os.environ.get("VAE_EXPERIMENT", "chamfer_crisp")
+    EXPERIMENT = os.environ.get("VAE_EXPERIMENT", "chamfer_crisp_3label")
     experiments = {
         # CRISPNESS run — ALL levers at once (#1 long training + #2 per-substructure
         # point budgets + #3 coordinate normalization):
@@ -507,7 +510,7 @@ def main() -> None:
         #      over-generation / off-surface spray (decoder returns per-sub lists).
         #   #3 normalize_coords — unit-scale in, mm out; conditions FoldingNet.
         # From scratch (arch + output scale differ, so no resume). Evaluate with
-        # scripts/smoke_crisp.py (handles the per-substructure list outputs).
+        # scripts/analyze_crisp_run.py (handles the per-substructure list outputs).
         "chamfer_crisp": dict(
             recon_loss="chamfer", m_per_sub=(94, 108, 8, 147), normalize_coords=True,
             lr_encoder=1e-3, lr_decoder=1e-3,
@@ -579,92 +582,6 @@ def main() -> None:
             dataset_length=16384, min_epochs=120, early_stopping_patience=40,
             beta_max=0.1, latent_dim=64,
             run_tag="chamfer_crisp_3label_b1_z64",
-        ),
-        # chamfer_crisp_rvfw5 — ISOLATE the RVFW-budget change. `dwc_crisp`
-        # bundled two edits vs chamfer_crisp (density-weighted Chamfer AND RVFW
-        # budget 8->5) and REGRESSED (2.22 vs 2.12mm coverage), with the DWC term
-        # over-expanding the RV (spread 106%). This run keeps chamfer_crisp's plain
-        # Chamfer loss and changes ONLY the RVFW budget 8->5 (dense 128->80 ≈ GT 78)
-        # so we can attribute the RVFW-budget effect on its own:
-        #   * vs chamfer_crisp -> pure RVFW-budget ablation (epochs 400->300 is
-        #     immaterial; chamfer_crisp's loss flatlined by ~epoch 220).
-        #   * vs dwc_crisp    -> pure loss ablation (Chamfer vs density-weighted).
-        # From scratch (RVFW head size differs -> no resume). Same 300-epoch
-        # schedule as dwc_crisp. Evaluate with scripts/analyze_crisp_run.py; adopt
-        # only if it beats chamfer_crisp's 2.12/2.23mm (esp. RVFW 2.43/2.71).
-        "chamfer_crisp_rvfw5": dict(
-            recon_loss="chamfer", m_per_sub=(94, 108, 5, 147), normalize_coords=True,
-            lr_encoder=1e-3, lr_decoder=1e-3,
-            n_epochs=300, alpha_start=0.0, alpha_warmup=20,
-            dataset_length=16384, min_epochs=120, early_stopping_patience=40,
-            run_tag="chamfer_crisp_rvfw5",
-        ),
-        # dwc_crisp — the crisp config (per-substructure budgets + coordinate
-        # normalization + long training) but with density-WEIGHTED Chamfer instead
-        # of plain Chamfer, targeting the sparse RVFW / RV-outflow tube that hold
-        # `chamfer_crisp` back (its two worst substructures). Two changes vs
-        # chamfer_crisp, both loss/config-only (NO decoder rewrite):
-        #   * recon_loss=density_weighted_chamfer (up-weights sparse GT points by
-        #     inverse local density; a reliable mild Pareto win as a fine-tune —
-        #     2.62->2.59mm — but never yet combined with the budgets+normalization).
-        #   * RVFW budget 8->5 (dense 128->80 ≈ GT 78): removes the residual ~1.6x
-        #     over-generation on the thinnest sheet. NB 5 coarse patches is few for
-        #     FoldingNet — if RVFW coverage regresses, bump back toward 6-8.
-        # From scratch (RVFW head size differs from chamfer_crisp -> no resume).
-        # Loss stays mm-scale (normalize rescales output to mm) so beta/alpha and
-        # dwc_radius (mm) are unchanged. Evaluate with scripts/analyze_crisp_run.py.
-        "dwc_crisp": dict(
-            recon_loss="density_weighted_chamfer", dwc_radius=5.0, dwc_power=1.0,
-            m_per_sub=(94, 108, 5, 147), normalize_coords=True,
-            lr_encoder=1e-3, lr_decoder=1e-3,  # batch_size inherits base (64)
-            n_epochs=300, alpha_start=0.0, alpha_warmup=20,
-            dataset_length=16384, min_epochs=120, early_stopping_patience=40,
-            run_tag="dwc_crisp",
-        ),
-        # Exp #3 — plain Chamfer from scratch. Current best (~2.6mm, un-deflated):
-        # its gradient GROWS with distance, which pulled the deflated RV out.
-        "chamfer": dict(
-            recon_loss="chamfer",
-            lr_encoder=1e-3, lr_decoder=1e-3,
-            n_epochs=100, alpha_start=0.0, alpha_warmup=20,
-            run_tag="chamfer",
-        ),
-        # Density-weighted Chamfer fine-tune FROM the Chamfer best. Re-weights the
-        # coverage term by inverse GT density so the sparse RV outflow tract (RVOT) and
-        # thin RVFW get their share of the point budget — attacking the density
-        # bias WITHOUT EMD's global blur (EMD fine-tune regressed coverage
-        # 2.6->3.9mm; see memory reconstruction-diagnosis). Low LR / short: refine
-        # the Chamfer solution, don't overwrite it. Same mm-scale as Chamfer, so
-        # beta_max/alpha unchanged.
-        "dwc_finetune": dict(
-            recon_loss="density_weighted_chamfer", dwc_radius=5.0, dwc_power=1.0,
-            resume_from="checkpoints/2026-07-21_1219_cached/best.pt",  # <- Chamfer best.pt
-            lr_encoder=1e-4, lr_decoder=1e-4,
-            n_epochs=40, alpha_start=1.0, alpha_warmup=1,  # already trained: full dense weight
-            min_epochs=12, early_stopping_patience=10,
-            run_tag="dwc_finetune",
-        ),
-        # EMD fine-tune FROM the Chamfer checkpoint. EMD's near-bijective matching
-        # forces coverage of sparse regions (RVOT, RVFW). eps=40 — NOT the
-        # 0.05 default, which doesn't converge at mm scale (scripts/check_emd_eps).
-        # Low LR + few epochs to refine, not overwrite, the Chamfer solution;
-        # batch cut for EMD's O(P*Q) cost.
-        "emd_finetune": dict(
-            recon_loss="emd", emd_eps=40.0, emd_n_iters=100,
-            resume_from="checkpoints/2026-07-21_1219_cached/best.pt",  # <- your Chamfer best.pt
-            lr_encoder=1e-4, lr_decoder=1e-4,
-            n_epochs=25, alpha_start=1.0, alpha_warmup=1,  # already trained: full dense weight
-            batch_size=32,
-            min_epochs=8, early_stopping_patience=8,
-            run_tag="emd_finetune",
-        ),
-        # DCD (density-AWARE Chamfer) — the old default (Exp 0-2; gave the deflated
-        # heart). Kept for reference; known worse than Chamfer.
-        "dcd": dict(
-            recon_loss="density_aware_chamfer", dcd_alpha=0.004,
-            lr_encoder=1e-3, lr_decoder=1e-3,
-            n_epochs=100, alpha_start=0.0, alpha_warmup=20,
-            run_tag="dcd",
         ),
     }
 

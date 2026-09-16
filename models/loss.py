@@ -187,7 +187,7 @@ def density_weighted_chamfer_distance(
 
     Plain Chamfer's coverage term (GT -> pred) is a *mean* over target points,
     so densely-sampled regions (chamber-wall bulk) dominate the gradient and the
-    optimiser under-serves sparse/thin structures (the SVC / RV-outflow tube, the
+    optimiser under-serves sparse/thin structures (the RV outflow tract / RVOT, the
     thin RVFW). This up-weights each GT point by ``1 / density^power`` where
     ``density`` is the number of GT neighbours within ``radius`` mm, so sparse
     points contribute in proportion to the *area* they represent rather than

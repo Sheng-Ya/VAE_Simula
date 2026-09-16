@@ -68,7 +68,7 @@ ELEV, AZIM = 8, -88
 
 # Patients dropped from the cohort analysis after manual triage (2026-07-22):
 #   302 -> poor biv-me mesh fit (both channels artefactually extreme)
-#   173 -> anatomical SVC/outflow-tube outlier inflating RV/EPI, not a motion signal
+#   173 -> anatomical RV-outflow-tract (RVOT) outlier inflating RV/EPI, not a motion signal
 #   203 -> exact duplicate of 202 (identical scores + alignment angle)
 # Override with --exclude <ids...>, or --keep-all to score everyone.
 DEFAULT_EXCLUDE = ("302", "173", "203")
