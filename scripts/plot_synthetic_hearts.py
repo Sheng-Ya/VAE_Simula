@@ -10,8 +10,8 @@ RV crimson / EPI green point clouds.
 
 Sampling (default ``pca``): score ~ N(0, scale^2) per mode -> ``generate_points``
 applies sqrt(LATENT), i.e. textbook sampling of the shape model. ``--sampling
-dataset`` instead reproduces PointCloudDataset's raw training distribution (which
-extra-scales by sqrt(EXPLAINED) and is heavily over-dispersed — see the module note).
+dataset`` instead reproduces PointCloudDataset's training distribution, N(0, 1)
+(identical to ``pca`` with ``--score-scale 1``).
 
 Synthetic atlas only (no patient data) -> safe to run directly. From repo root:
   .venv\\Scripts\\python.exe scripts\\plot_synthetic_hearts.py
@@ -47,8 +47,8 @@ def sample_hearts(n, method, scale, seed):
     """List of ``n`` coupled (ed, es) (4, N) tensors from the atlas PCA model."""
     ds = PointCloudDataset("data/", length=n, seed=seed, merge_rvfw=True)
     if method == "pca":
-        # proper PCA sampling: pass N(0,1)*scale so generate_points' sqrt(LATENT) is
-        # the ONLY variance scaling (drops the dataset's extra sqrt(EXPLAINED)).
+        # N(0,1)*scale; generate_points applies sqrt(LATENT). Differs from the
+        # dataset's own N(0,1) draw only by `scale`.
         rng = np.random.default_rng(seed)
         n_modes = ds._scores.shape[1]
         ds._scores = (rng.standard_normal((n, n_modes)) * scale).astype(ds._scores.dtype)

@@ -218,6 +218,34 @@ class TestScoreSampling:
         ds2 = PointCloudDataset(DATA_DIR, length=5, seed=1)
         assert not np.allclose(ds1._scores, ds2._scores)
 
+    def test_scores_have_unit_sd_per_mode(self):
+        """Scores are in atlas SD units: every mode draws N(0, 1).
+
+        Guards against re-scaling by sqrt(EXPLAINED) (percent of variance),
+        which gave mode 0 an SD of ~5.7 and squashed the tail modes.
+        """
+        ds = PointCloudDataset(DATA_DIR, length=2000, seed=0)
+        np.testing.assert_allclose(ds._scores.std(axis=0), 1.0, atol=0.1)
+
+    @pytest.mark.parametrize("mode", [0, 1, 50])
+    def test_unit_score_is_one_atlas_sd(self, dataset, mode):
+        """A score of 1 in one mode equals the library's own +1 SD shape.
+
+        Pins the ukb-atlas meaning of ``score`` (SD units, scaled by
+        sqrt(LATENT)) that the N(0, 1) sampling relies on.
+        """
+        from ukb import atlas
+
+        n_modes = dataset._scores.shape[1]
+        score = np.zeros(n_modes)
+        score[mode] = 1.0
+        by_score = atlas.generate_points(filename=dataset._atlas_path, score=score)
+        by_mode = atlas.generate_points(
+            filename=dataset._atlas_path, mode=mode, std=1.0
+        )
+        np.testing.assert_allclose(by_score.ED, by_mode.ED, atol=1e-6)
+        np.testing.assert_allclose(by_score.ES, by_mode.ES, atol=1e-6)
+
 
 # ---------------------------------------------------------------------------
 # DataLoader integration tests

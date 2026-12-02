@@ -23,7 +23,7 @@ dependencies = [
     "torch>=2.11.0",
     "torch-geometric>=2.7.0",
     "torchvision>=0.26.0",
-    "ukb-atlas>=1.3.0",
+    "ukb-atlas>=1.3.1,<1.4",
 ]
 
 [dependency-groups]

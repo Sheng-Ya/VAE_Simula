@@ -61,6 +61,8 @@ supervisors) by replacing linear PCA with the non-linear Point VAE.
 
 ## Known gotchas / current state
 
+- **Open work and known issues: see `docs/PLAN.md`** (2026-11-24 review findings). Read it before
+  changing data generation, training or OOD scoring. Some notes below are stale; PLAN.md lists which.
 - **No trained checkpoint exists yet** — `checkpoints/` runs are empty. Eval/PCA scripts need
   a trained `best.pt`/`checkpoint_epoch_*.pt` first, and several scripts point at stale
   timestamps (e.g. `2026-06-16_1546`, `2026-06-19_1116`) not present.

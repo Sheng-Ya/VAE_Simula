@@ -9,6 +9,7 @@ conductor/
 .github/copilot-instructions.md
 .github/skills
 AGENTS.md
+.DS_Store
 
 # Private / copyrighted material — do NOT publish
 # Literature_Notes/ holds copyrighted papers + private meeting notes;

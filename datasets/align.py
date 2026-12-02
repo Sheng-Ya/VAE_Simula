@@ -51,7 +51,7 @@ def atlas_reference() -> tuple[np.ndarray, np.ndarray]:
         from datasets.point_cloud_dataset import PointCloudDataset
 
         ds = PointCloudDataset("data/", length=1, seed=0, merge_rvfw=True)
-        n_modes = len(ds._stds)
+        n_modes = ds._scores.shape[1]
         pts = atlas.generate_points(filename=ds._atlas_path, score=np.zeros(n_modes))
         coords, _, _ = get_point_cloud(pts.ED)
         xyz = coords[ds._structural_mask].astype(np.float32)
