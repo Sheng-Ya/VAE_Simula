@@ -5,11 +5,11 @@
 assets/
 data/
 checkpoints/
-conductor/
 .github/copilot-instructions.md
 .github/skills
-AGENTS.md
 .DS_Store
+docs/Audit
+
 
 # Private / copyrighted material — do NOT publish
 # Literature_Notes/ holds copyrighted papers + private meeting notes;
