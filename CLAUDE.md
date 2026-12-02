@@ -56,9 +56,8 @@ supervisors) by replacing linear PCA with the non-linear Point VAE.
 - Python ≥3.12, deps managed by **`uv`**. Venv at `.venv/`; interpreter is
   `.venv\Scripts\python.exe` (note: `python -m pip` is unavailable — use `uv pip ...`).
 - Install deps: `uv sync`. Run: `uv run train.py`, `uv run pytest tests/`, etc.
-- **Device gotcha:** `train.py:main()` and `test.py` hardcode `device="mps"` (Apple Silicon).
-  On this Windows machine, override to `"cpu"` or `"cuda"` before training.
-
+- **Device:** `train.py:main()` reads `VAE_DEVICE` (default `auto`: CUDA, then MPS, then CPU).
+  macOS installs PyPI torch (MPS); Windows/Linux use the cu126 index (`pyproject.toml`).
 ## Known gotchas / current state
 
 - **Open work and known issues: see `docs/PLAN.md`** (2026-11-24 review findings). Read it before

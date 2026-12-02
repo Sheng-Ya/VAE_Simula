@@ -155,6 +155,47 @@ stale docs). The rest of the cleanup backlog comes later.
 - [ ] Give the run folder a name with seconds in it, so two runs in the same minute can't share a
   folder (`train.py:79-83`).
 
+### Retraining setup (agreed 2026-12-02)
+Order: environment and MPS speed test → RMS-radius normalisation (D3), the step 2 fixes and
+`TrainConfig` validation → β sweep → full run at the chosen β → R2 probe.
+
+- [ ] **Environment:** give the torch/torchvision cu126 sources a marker,
+  `sys_platform != 'darwin'`, so macOS installs PyPI torch with MPS. Then run `uv lock` and
+  `uv sync`, and add `pytest` to the dev group.
+- [ ] **Device:** add a `VAE_DEVICE` environment variable, defaulting to `auto` (CUDA, then MPS,
+  then CPU), next to `VAE_EXPERIMENT`. Train on MPS on the M4 Pro.
+- [x] **MPS speed test:** 1–2 epochs. If the sweep would take too long on MPS, run it on an HPC
+  cluster instead; that is a separate setup task, done later. Result: 502 s/epoch at 32,768
+  samples, batch 64 (875 ms/step; the Chamfer loss's B×P×Q matrices were most of it).
+- [x] **Chamfer speed-up (exact):** the nearest-neighbour search now runs without autograd, and
+  distances are recomputed on the matched pairs. Same loss and gradient (tested against the dense
+  `min`), 629 ms/step (about 5.4 min/epoch at 32k), memory about 22 GB instead of 31.6 GB.
+  Targets are extracted with one index per batch.
+- [x] **`chamfer_sample` (opt-in, off by default):** each training Chamfer direction averages a
+  random subset of its own points and still searches the full opposite cloud. That is unbiased:
+  subsampling the target alone overstated the loss by 120% in the test. Validation stays exact.
+  At 512 it gives 493 ms/step (4.2 min/epoch), 1,024 barely helps (595 ms). Not used unless the
+  sweep becomes too slow.
+- [ ] **Data:** 32,768 cached samples, split 90/10 into train and validation. Add a fixed test set
+  of 2,048 samples with its own seed, used only for the final numbers and the R2 probe.
+- [ ] **β schedule:** make it a setting, with a choice of cyclical or linear warm-up then constant.
+  Atlas training uses linear warm-up: 0→β over about 15 epochs at 32k samples (about 7.7k steps,
+  the old 30 epochs at 16k), then constant, and `best.pt` is chosen only after the warm-up. The α
+  warm-up becomes about 10 epochs (about 5k steps, as in the old runs).
+- [ ] **Run length by steps, not epochs (agreed 2026-12-02):** a full run must finish in hours.
+  The synthetic data has no limit, so an epoch is only a sample count. The old 16k-sample runs
+  were within 5% of their final val_recon at about 26k steps and flat after about 38k steps.
+  - **Sweep:** β ∈ {0.01, 0.05, 0.1, 0.2}, about 16k steps each (32,768 samples × 32 epochs,
+    about 3 h each, about 12 h in total on MPS with the exact loss). Choose the largest β whose
+    synthetic validation ES prediction error is within +10% of the best.
+  - **Full run:** that β alone for about 33k steps (32,768 samples × 64 epochs, about 6 h on MPS),
+    with early stopping.
+  - Check the first sweep run's loss curve before relying on these numbers. They come from the old
+    runs, which had the σ bug, cyclical β and `scheduler.step(val_loss)`.
+  - `chamfer_sample=512` would cut about 22% more (full run about 4.5 h). It stays off unless the
+    times above slip.
+- [ ] **Fixed:** latent size 32 and the 3-label scheme.
+
 ### 3. Retrain and add baselines (F2, F6, F7, F8): needs D3
 - [ ] Retrain the reconstruction model and the latent model on the corrected data.
 - [ ] Report Chamfer distance in mm for these baselines, on synthetic data **and** on real healthy

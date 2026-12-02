@@ -160,3 +160,27 @@ class TestCheckpointing:
         import math
         _, _, loss = trainer.val_epoch(epoch=0)
         assert math.isfinite(loss)
+
+
+class TestChamferSample:
+    """chamfer_sample subsamples the training loss only; validation stays exact."""
+
+    def test_rejects_non_chamfer_loss(self, tmp_path) -> None:
+        cfg = TrainConfig(**_FAST_CONFIG, checkpoint_dir=str(tmp_path),
+                          recon_loss="emd", chamfer_sample=4)
+        with pytest.raises(ValueError, match="chamfer_sample"):
+            Trainer(cfg)
+
+    def test_eval_loss_is_exact(self, tmp_path) -> None:
+        cfg = TrainConfig(**_FAST_CONFIG, checkpoint_dir=str(tmp_path),
+                          recon_loss="chamfer", chamfer_sample=4)
+        trainer = Trainer(cfg)
+        ed, es = next(iter(trainer.val_loader))
+        trainer.model.eval()
+        with torch.no_grad():
+            r1, _, _ = trainer._compute_loss(ed, es, 1.0, 0.0)
+            r2, _, _ = trainer._compute_loss(ed, es, 1.0, 0.0)
+            trainer.model.train()
+            r_train, _, _ = trainer._compute_loss(ed, es, 1.0, 0.0)
+        assert r1 == r2  # a 4-point sample would differ between calls
+        assert r_train != r1

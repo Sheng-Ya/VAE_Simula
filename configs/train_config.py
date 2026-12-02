@@ -82,6 +82,11 @@ class TrainConfig:
         recon_loss: Reconstruction loss function. One of ``"chamfer"``,
             ``"density_aware_chamfer"``, ``"density_weighted_chamfer"``, or
             ``"emd"``. Defaults to ``"density_aware_chamfer"``.
+        chamfer_sample: If set (only with ``recon_loss="chamfer"``), each
+            *training* Chamfer direction averages over this many randomly drawn
+            points while searching the full opposite cloud: an unbiased, noisier,
+            cheaper loss. Validation always uses the exact loss, so ``val_recon``
+            stays comparable across runs. ``None`` (default) = exact everywhere.
         dwc_radius: Neighbourhood radius (mm) for the local GT density estimate
             in density-weighted Chamfer (only used when
             ``recon_loss="density_weighted_chamfer"``).
@@ -133,6 +138,7 @@ class TrainConfig:
     beta_max: float = 0.2
     dcd_alpha: float = 0.004
     recon_loss: str = "density_aware_chamfer"
+    chamfer_sample: int | None = None
     dwc_radius: float = 5.0
     dwc_power: float = 1.0
     emd_eps: float = 0.05

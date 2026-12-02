@@ -198,6 +198,14 @@ class Trainer:
                 f"'chamfer', 'density_aware_chamfer', "
                 f"'density_weighted_chamfer', or 'emd'."
             )
+        # Training may use the cheaper subsampled Chamfer; validation stays exact.
+        self._train_recon_fn = self._recon_fn
+        if config.chamfer_sample is not None:
+            if config.recon_loss != "chamfer":
+                raise ValueError("chamfer_sample requires recon_loss='chamfer'.")
+            self._train_recon_fn = lambda p, t: chamfer_distance(
+                p, t, n_sample=config.chamfer_sample
+            )
 
         self._best_recon: float = float("inf")
         self._best_epoch: int = -1
@@ -318,14 +326,22 @@ class Trainer:
             dense = [dense[:, i, :, :] for i in range(dense.shape[1])]
 
         targets = []
+        # Atlas hearts share one node layout, so one index serves the whole
+        # batch (one sync instead of B per label); fall back per sample if not.
+        same_layout = bool((es[:, 3, :] == es[:1, 3, :]).all())
         for label in self._labels:
-            batch_pts = [es[b, :3, es[b, 3, :] == label].T for b in range(es.shape[0])]
-            targets.append(torch.stack(batch_pts, dim=0))
+            if same_layout:
+                idx = (es[0, 3, :] == label).nonzero().squeeze(1)
+                targets.append(es[:, :3, idx].transpose(1, 2))
+            else:
+                batch_pts = [es[b, :3, es[b, 3, :] == label].T for b in range(es.shape[0])]
+                targets.append(torch.stack(batch_pts, dim=0))
 
+        recon_fn = self._train_recon_fn if self.model.training else self._recon_fn
         recon = torch.tensor(0.0, device=self.device)
         for i in range(len(self._labels)):
-            recon += self._recon_fn(coarse[i], targets[i])
-            recon += alpha * self._recon_fn(dense[i], targets[i])
+            recon += recon_fn(coarse[i], targets[i])
+            recon += alpha * recon_fn(dense[i], targets[i])
 
         kl = kl_divergence(mu, logvar)
         loss = recon + beta * kl
@@ -479,9 +495,18 @@ class Trainer:
 
 def main() -> None:
     """Run training using training configuration file."""
+    # VAE_DEVICE=cuda|mps|cpu overrides; "auto" picks CUDA, then MPS, then CPU.
+    device = os.environ.get("VAE_DEVICE", "auto")
+    if device == "auto":
+        device = (
+            "cuda" if torch.cuda.is_available()
+            else "mps" if torch.backends.mps.is_available()
+            else "cpu"
+        )
+
     # Architecture + data settings shared by every experiment.
     base = dict(
-        device="cuda",
+        device=device,
         latent_dim=32,
         m=128,  # dense = m*16 = 2048 pts/substructure (GT counts 78-2358).
         dataset_length=4096,

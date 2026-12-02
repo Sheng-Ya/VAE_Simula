@@ -357,3 +357,46 @@ class TestEmdLossProperties:
         target = torch.randn(2, EMD_P, 3)
         emd_loss(pred, target).backward()
         assert pred.grad is not None
+
+
+# ---------------------------------------------------------------------------
+# chamfer_distance: no-grad NN search and unbiased subsampling
+# ---------------------------------------------------------------------------
+
+
+def _dense_min_chamfer(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """The original formulation: autograd through the full (B, P, Q) min."""
+    d = torch.cdist(pred, target) ** 2
+    return (d.min(dim=2).values.mean(dim=1) + d.min(dim=1).values.mean(dim=1)).mean()
+
+
+class TestChamferDistanceExactness:
+    def _clouds(self):
+        g = torch.Generator().manual_seed(0)
+        pred = (30 * torch.randn(3, 50, 3, generator=g, dtype=torch.float64)).requires_grad_()
+        target = 30 * torch.randn(3, 70, 3, generator=g, dtype=torch.float64)
+        return pred, target
+
+    def test_matches_dense_min_value_and_gradient(self) -> None:
+        pred, target = self._clouds()
+        fast = chamfer_distance(pred, target)
+        (g_fast,) = torch.autograd.grad(fast, pred)
+        ref = _dense_min_chamfer(pred, target)
+        (g_ref,) = torch.autograd.grad(ref, pred)
+        assert torch.allclose(fast, ref, rtol=1e-10)
+        assert torch.allclose(g_fast, g_ref, rtol=1e-8, atol=1e-12)
+
+    def test_n_sample_covering_all_points_is_exact(self) -> None:
+        pred, target = self._clouds()
+        assert torch.allclose(chamfer_distance(pred, target, n_sample=1000),
+                              chamfer_distance(pred, target), rtol=1e-10)
+
+    def test_subsampled_loss_is_unbiased(self) -> None:
+        # Averaging 4000 draws of an 8-of-50/70 subsample must recover the exact
+        # loss. Subsampling the *searched* cloud would inflate it far beyond 3%.
+        pred, target = self._clouds()
+        pred = pred.detach()
+        torch.manual_seed(0)
+        draws = torch.stack([chamfer_distance(pred, target, n_sample=8) for _ in range(4000)])
+        exact = chamfer_distance(pred, target)
+        assert abs(draws.mean() - exact) / exact < 0.03

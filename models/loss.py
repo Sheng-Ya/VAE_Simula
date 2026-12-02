@@ -25,33 +25,60 @@ from __future__ import annotations
 import torch
 
 
+def _sq_dist(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Pairwise squared distances ``(B, Pa, Pb)`` via ||a||² + ||b||² - 2a·b."""
+    a_sq = (a**2).sum(dim=-1, keepdim=True)
+    b_sq = (b**2).sum(dim=-1, keepdim=True)
+    return (a_sq + b_sq.transpose(1, 2) - 2.0 * torch.bmm(a, b.transpose(1, 2))).clamp(min=0.0)
+
+
+def _gathered_sq_dist(a: torch.Tensor, b: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
+    """``||a_i - b_idx[i]||²`` per point of ``a``: ``(B, Pa)``, differentiable in a and b."""
+    b_nn = torch.gather(b, 1, idx.unsqueeze(-1).expand(-1, -1, b.shape[-1]))
+    return ((a - b_nn) ** 2).sum(dim=-1)
+
+
 def chamfer_distance(
     pred: torch.Tensor,
     target: torch.Tensor,
+    n_sample: int | None = None,
 ) -> torch.Tensor:
     """Symmetric Chamfer distance between two point clouds.
+
+    The nearest-neighbour search runs without autograd; distances are then
+    recomputed on the matched pairs only. The gradient equals that of the
+    dense ``min`` formulation (up to ties), without keeping the ``(B, P, Q)``
+    matrix alive for the backward pass.
 
     Args:
         pred: Float tensor of shape ``(B, P, 3)``.
         target: Float tensor of shape ``(B, Q, 3)``.
+        n_sample: If set, each direction averages over a random subset of
+            ``n_sample`` of its own points (shared across the batch), while
+            still searching the *full* opposite cloud. That is an unbiased
+            estimate of the exact loss, with extra variance only. (Subsampling
+            the searched cloud instead would inflate the distances.) ``None``
+            computes the exact loss.
 
     Returns:
         Scalar mean Chamfer distance averaged over the batch.
     """
-    # Pairwise squared distances: (B, P, Q)
-    # ||p - t||^2 = ||p||^2 + ||t||^2 - 2 p·t
-    pred_sq = (pred**2).sum(dim=-1, keepdim=True)  # (B, P, 1)
-    tgt_sq = (target**2).sum(dim=-1, keepdim=True)  # (B, Q, 1)
-    cross = torch.bmm(pred, target.transpose(1, 2))  # (B, P, Q)
-    dist2 = pred_sq + tgt_sq.transpose(1, 2) - 2.0 * cross  # (B, P, Q)
+    if n_sample is None:
+        with torch.no_grad():
+            dist2 = _sq_dist(pred, target)  # (B, P, Q)
+            idx_p2t = dist2.argmin(dim=2)  # (B, P)
+            idx_t2p = dist2.argmin(dim=1)  # (B, Q)
+            del dist2
+        p_sub, t_sub = pred, target
+    else:
+        p_sub = pred[:, torch.randperm(pred.shape[1], device=pred.device)[:n_sample]]
+        t_sub = target[:, torch.randperm(target.shape[1], device=target.device)[:n_sample]]
+        with torch.no_grad():
+            idx_p2t = _sq_dist(p_sub, target).argmin(dim=2)
+            idx_t2p = _sq_dist(t_sub, pred).argmin(dim=2)
 
-    # Clamp to avoid numerical negatives from floating-point errors
-    dist2 = dist2.clamp(min=0.0)
-
-    # Nearest-neighbour distances in each direction
-    nn_pred_to_tgt = dist2.min(dim=2).values.mean(dim=1)  # (B,)
-    nn_tgt_to_pred = dist2.min(dim=1).values.mean(dim=1)  # (B,)
-
+    nn_pred_to_tgt = _gathered_sq_dist(p_sub, target, idx_p2t).mean(dim=1)  # (B,)
+    nn_tgt_to_pred = _gathered_sq_dist(t_sub, pred, idx_t2p).mean(dim=1)  # (B,)
     return (nn_pred_to_tgt + nn_tgt_to_pred).mean()
 
 
