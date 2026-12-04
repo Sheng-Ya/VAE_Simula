@@ -14,6 +14,8 @@
 #SBATCH --partition=dgx2q
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
+# The 32,768-sample cache alone is about 6 GB of RAM.
+#SBATCH --mem=32G
 #SBATCH --time=10:00:00
 #SBATCH --job-name=ukb_vae
 #SBATCH --output=logs/%x_%j.out
