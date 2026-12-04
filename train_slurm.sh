@@ -23,6 +23,11 @@ set -o errexit
 cd "$SLURM_SUBMIT_DIR"
 mkdir -p logs checkpoints
 
+# eX3 sets a 16 GB soft virtual-memory limit; torch + CUDA + the ~6 GB cache
+# exceed it (MemoryError). Raise the soft limit to the hard limit.
+ulimit -v "$(ulimit -Hv)"
+echo "virtual memory limit: $(ulimit -v)"
+
 date
 hostname
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
