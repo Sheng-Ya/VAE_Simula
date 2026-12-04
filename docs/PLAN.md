@@ -133,8 +133,8 @@ stale docs). The rest of the cleanup backlog comes later.
 - [ ] Add a test that fails if the generated distribution is wrong. Either:
   - the per-mode SD of samples projected back onto `COEFF` ≈ √LATENT; or
   - the LV EDV of 100 samples falls in a physiological band.
-- [~] *Pinned 2026-12-02* to `ukb-atlas>=1.3.1,<1.4` in `pyproject.toml`. Still to do: write the
-  version into the checkpoint config.
+- [x] *Pinned 2026-12-02* to `ukb-atlas>=1.3.1,<1.4` in `pyproject.toml`. *2026-12-04:* every
+  checkpoint now stores `ukb_atlas_version`.
 
   The original item, for reference:
 - [ ] Pin the ukb-atlas version and write it into the checkpoint config. Older and newer versions
@@ -146,23 +146,25 @@ stale docs). The rest of the cleanup backlog comes later.
   (`models/decoder.py:42,63-67`, `train.py:321-328`).
 
 ### 2. Fix the training loop before retraining
-- [ ] Step `ReduceLROnPlateau` on `val_recon`, not `val_loss`. `val_loss` includes the cycling β·KL
+- [x] *Done 2026-12-04, and only once the warm-ups are over.* Step `ReduceLROnPlateau` on
+  `val_recon`, not `val_loss`. `val_loss` includes the cycling β·KL
   term (`train.py:275`).
-- [ ] Only let `best.pt` be chosen at β = β_max, or use a constant β after warm-up
+- [x] *Done 2026-12-04 via `beta_schedule="linear"`: best.pt waits for both warm-ups.* Only let
+  `best.pt` be chosen at β = β_max, or use a constant β after warm-up
   (`train.py:259-271`). Today it favours the least-regularised epoch.
 - [ ] Rename the schedule fields `*_steps` → `*_epochs`. They are stepped once per epoch
   (`train.py:228,342`).
-- [ ] Give the run folder a name with seconds in it, so two runs in the same minute can't share a
+- [x] *Done 2026-12-04.* Give the run folder a name with seconds in it, so two runs in the same minute can't share a
   folder (`train.py:79-83`).
 
 ### Retraining setup (agreed 2026-12-02)
 Order: environment and MPS speed test → RMS-radius normalisation (D3), the step 2 fixes and
 `TrainConfig` validation → β sweep → full run at the chosen β → R2 probe.
 
-- [ ] **Environment:** give the torch/torchvision cu126 sources a marker,
+- [x] **Environment:** give the torch/torchvision cu126 sources a marker,
   `sys_platform != 'darwin'`, so macOS installs PyPI torch with MPS. Then run `uv lock` and
   `uv sync`, and add `pytest` to the dev group.
-- [ ] **Device:** add a `VAE_DEVICE` environment variable, defaulting to `auto` (CUDA, then MPS,
+- [x] **Device:** add a `VAE_DEVICE` environment variable, defaulting to `auto` (CUDA, then MPS,
   then CPU), next to `VAE_EXPERIMENT`. Train on MPS on the M4 Pro.
 - [x] **MPS speed test:** 1–2 epochs. If the sweep would take too long on MPS, run it on an HPC
   cluster instead; that is a separate setup task, done later. Result: 502 s/epoch at 32,768
@@ -176,15 +178,23 @@ Order: environment and MPS speed test → RMS-radius normalisation (D3), the ste
   subsampling the target alone overstated the loss by 120% in the test. Validation stays exact.
   At 512 it gives 493 ms/step (4.2 min/epoch), 1,024 barely helps (595 ms). Not used unless the
   sweep becomes too slow.
-- [ ] **Data:** 32,768 cached samples, split 90/10 into train and validation. Add a fixed test set
-  of 2,048 samples with its own seed, used only for the final numbers and the R2 probe.
-- [ ] **β schedule:** make it a setting, with a choice of cyclical or linear warm-up then constant.
+- [~] **Data:** 32,768 cached samples, split 90/10 into train and validation (done in the
+  `atlas_*` experiments). Still to do before the final numbers: a fixed test set of 2,048 samples
+  with its own seed, used only for the final numbers and the R2 probe.
+- [x] *Done 2026-12-04:* `beta_schedule` and `beta_warmup` in `TrainConfig`; `TrainConfig` also
+  rejects label and budget counts that don't match `merge_rvfw`. RMS-radius normalisation (D3) is
+  in `models/vae.py`, so checkpoints from before 2026-12-04 no longer load correctly (they were
+  trained on the σ bug anyway).
+- [x] **β schedule:** make it a setting, with a choice of cyclical or linear warm-up then constant.
   Atlas training uses linear warm-up: 0→β over about 15 epochs at 32k samples (about 7.7k steps,
   the old 30 epochs at 16k), then constant, and `best.pt` is chosen only after the warm-up. The α
   warm-up becomes about 10 epochs (about 5k steps, as in the old runs).
 - [ ] **Run length by steps, not epochs (agreed 2026-12-02):** a full run must finish in hours.
   The synthetic data has no limit, so an epoch is only a sample count. The old 16k-sample runs
   were within 5% of their final val_recon at about 26k steps and flat after about 38k steps.
+  - **How to run (2026-12-04):** on eX3, `sbatch train_sweep_slurm.sh` runs the four β values
+    one at a time (a Slurm array with `%1`), as `VAE_EXPERIMENT=atlas_sweep`. Then the final run is
+    `VAE_EXPERIMENT=atlas_final VAE_BETA=<β> sbatch --export=ALL train_slurm.sh`.
   - **Sweep:** β ∈ {0.01, 0.05, 0.1, 0.2}, about 16k steps each (32,768 samples × 32 epochs,
     about 3 h each, about 12 h in total on MPS with the exact loss). Choose the largest β whose
     synthetic validation ES prediction error is within +10% of the best.

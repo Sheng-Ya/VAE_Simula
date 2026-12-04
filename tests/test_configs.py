@@ -94,3 +94,25 @@ class TestTrainConfigIsDataclass:
         result = dataclasses.asdict(TrainConfig())
         assert isinstance(result, dict)
         assert "n_epochs" in result
+
+
+class TestTrainConfigValidation:
+    """Inconsistent label / budget / schedule settings fail at construction."""
+
+    def test_rejects_unknown_beta_schedule(self) -> None:
+        with pytest.raises(ValueError, match="beta_schedule"):
+            TrainConfig(beta_schedule="cosine")
+
+    def test_rejects_three_labels_without_merge(self) -> None:
+        # Would silently drop EPI (label 4) from the loss.
+        with pytest.raises(ValueError, match="substructure_labels"):
+            TrainConfig(substructure_labels=(1.0, 2.0, 3.0))
+
+    def test_rejects_budget_count_mismatch(self) -> None:
+        with pytest.raises(ValueError, match="m_per_sub"):
+            TrainConfig(merge_rvfw=True, substructure_labels=(1.0, 2.0, 3.0),
+                        m_per_sub=(94, 108, 8, 147))
+
+    def test_accepts_three_label_recipe(self) -> None:
+        TrainConfig(merge_rvfw=True, substructure_labels=(1.0, 2.0, 3.0),
+                    m_per_sub=(94, 113, 147), beta_schedule="linear")

@@ -184,3 +184,17 @@ class TestChamferSample:
             r_train, _, _ = trainer._compute_loss(ed, es, 1.0, 0.0)
         assert r1 == r2  # a 4-point sample would differ between calls
         assert r_train != r1
+
+
+class TestLinearBetaSchedule:
+    """beta_schedule='linear': ramp to beta_max, hold, and monitor only after both ramps."""
+
+    def test_ramp_hold_and_monitor_start(self, tmp_path) -> None:
+        cfg = TrainConfig(**{**_FAST_CONFIG, "alpha_warmup": 3}, checkpoint_dir=str(tmp_path),
+                          beta_schedule="linear", beta_warmup=5)
+        trainer = Trainer(cfg)
+        sched = trainer._beta_sched
+        assert sched.get(0) == 0.0
+        assert sched.get(5) == pytest.approx(cfg.beta_max)
+        assert sched.get(50) == pytest.approx(cfg.beta_max)
+        assert trainer._monitor_from == 5

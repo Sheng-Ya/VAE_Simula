@@ -292,6 +292,22 @@ class TestPointVAECrispnessLevers:
         # Output should be back in ~mm scale, not unit scale.
         assert dense.abs().max() > 5.0
 
+    def test_normalize_scales_to_unit_rms_radius(self) -> None:
+        # D3: the encoder sees each heart centred and at unit RMS radius (the old
+        # farthest-point scaling gives an RMS radius well below 1).
+        vae = PointVAE(n_points=N_POINTS, latent_dim=LATENT_DIM, m=M, normalize=True).eval()
+        seen = {}
+        vae.encoder.register_forward_pre_hook(lambda mod, args: seen.update(x=args[0]))
+        xyz = torch.randn(BATCH, 3, N_POINTS) * 40.0 + 15.0
+        label = torch.randint(1, 5, (BATCH, 1, N_POINTS)).float()
+        with torch.no_grad():
+            vae(torch.cat([xyz, label], dim=1))
+        enc_xyz = seen["x"][:, :3, :]
+        rms = enc_xyz.pow(2).sum(dim=1).mean(dim=1).sqrt()
+        assert torch.allclose(rms, torch.ones(BATCH), atol=1e-5)
+        assert torch.allclose(enc_xyz.mean(dim=2), torch.zeros(BATCH, 3), atol=1e-5)
+        assert torch.equal(seen["x"][:, 3:, :], label)
+
     def test_normalize_plus_budgets_gradient_flow(self) -> None:
         vae = PointVAE(
             n_points=N_POINTS, latent_dim=LATENT_DIM, m=self.M_LIST, normalize=True

@@ -7,7 +7,7 @@ Forward pass:
 Returns (coarse, dense, mu, logvar) for use with ``vae_loss``.
 
 Optional per-sample coordinate normalization (``normalize=True``): the input xyz
-is centred and scaled to unit max-radius before the encoder, the decoder output
+is centred and scaled to unit RMS radius before the encoder, the decoder output
 is rescaled back to mm before being returned, so the encoder/decoder operate in
 well-conditioned unit space while the loss stays in mm (β/α schedules unchanged).
 This is crispness lever #3 in memory ``reconstruction-diagnosis`` — FoldingNet's
@@ -33,7 +33,7 @@ class PointVAE(nn.Module):
         latent_dim: Latent space dimensionality. Defaults to 16.
         m: Coarse decoder patch count — an ``int`` (uniform) or a length-4
             sequence of per-substructure budgets. Defaults to 256.
-        normalize: If True, per-sample centre + unit-max-radius normalization of
+        normalize: If True, per-sample centre + unit-RMS-radius normalization of
             the input xyz before encoding, with the decoder output rescaled back
             to mm. Defaults to False.
 
@@ -108,7 +108,9 @@ class PointVAE(nn.Module):
             label = x[:, 3:4, :]  # (B, 1, N)
             centre = xyz.mean(dim=2, keepdim=True)  # (B, 3, 1)
             centred = xyz - centre
-            scale = centred.norm(dim=1).amax(dim=1).clamp_min(1e-6)  # (B,)
+            # RMS radius, not the farthest point: one outlying node can't set the
+            # scale (decision D3, docs/PLAN.md).
+            scale = centred.pow(2).sum(dim=1).mean(dim=1).sqrt().clamp_min(1e-6)  # (B,)
             xyz_n = centred / scale.view(-1, 1, 1)
             x_in = torch.cat([xyz_n, label], dim=1)
         else:

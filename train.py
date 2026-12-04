@@ -22,6 +22,7 @@ Importable API::
 from __future__ import annotations
 
 import dataclasses
+import importlib.metadata
 import os
 from datetime import datetime
 from pathlib import Path
@@ -76,7 +77,7 @@ class Trainer:
                 self.device = torch.device("mps")
         else:
             self.device = torch.device(config.device)
-        stamp = datetime.now().strftime("%Y-%m-%d_%H%M")
+        stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
         if config.run_tag:
             stamp = f"{stamp}_{config.run_tag}"
         self.checkpoint_dir = Path(config.checkpoint_dir) / stamp
@@ -172,10 +173,20 @@ class Trainer:
             alpha_end=config.alpha_end,
             warmup_steps=config.alpha_warmup,
         )
-        self._beta_sched = CyclicalSchedule(
-            beta_max=config.beta_max,
-            cycle_steps=config.cycle_steps,
-        )
+        if config.beta_schedule == "linear":
+            self._beta_sched = LinearSchedule(
+                alpha_start=0.0,
+                alpha_end=config.beta_max,
+                warmup_steps=config.beta_warmup,
+            )
+            # best.pt, early stopping and LR steps wait for both ramps to finish.
+            self._monitor_from = max(config.alpha_warmup, config.beta_warmup)
+        else:
+            self._beta_sched = CyclicalSchedule(
+                beta_max=config.beta_max,
+                cycle_steps=config.cycle_steps,
+            )
+            self._monitor_from = config.alpha_warmup
 
         # Select reconstruction function based on config
         if config.recon_loss == "chamfer":
@@ -264,7 +275,7 @@ class Trainer:
             # alpha_end. During warmup a low alpha makes recon artificially
             # small, so tracking it earlier would always pick an early,
             # untrained epoch. This same signal drives early stopping.
-            monitoring = epoch >= self.config.alpha_warmup
+            monitoring = epoch >= self._monitor_from
             is_best = monitoring and val_recon < self._best_recon
             if is_best:
                 self._best_recon = val_recon
@@ -280,7 +291,10 @@ class Trainer:
 
             pbar.set_postfix(train=f"{train_loss:.4f}", val=f"{val_loss:.4f}")
 
-            self.scheduler.step(val_loss)
+            # Step on val_recon (val_loss carries the β-weighted KL term), and
+            # not during warm-up, where α/β ramps move the loss on their own.
+            if monitoring:
+                self.scheduler.step(val_recon)
 
             # Early stopping: once past min_epochs, stop if val_recon has not
             # improved for `early_stopping_patience` monitored epochs.
@@ -425,6 +439,8 @@ class Trainer:
             "optimizer_state_dict": self.optimizer.state_dict(),
             "val_loss": val_loss,
             "config": dataclasses.asdict(self.config),
+            # Score scaling differs between ukb-atlas versions (PLAN.md step 1).
+            "ukb_atlas_version": importlib.metadata.version("ukb-atlas"),
         }
 
         # 1. Save regular log interval checkpoint if requested
@@ -511,7 +527,8 @@ def main() -> None:
         m=128,  # dense = m*16 = 2048 pts/substructure (GT counts 78-2358).
         dataset_length=4096,
         cache=True,  # precompute dataset in RAM once -> epochs near-instant.
-        cache_workers=32,  # parallelise the one-time cache build (remote box has up to 64 cores).
+        # Parallelise the one-time cache build over the cores we were given.
+        cache_workers=int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1)),
         batch_size=64,  # use 16 on the 8GB laptop.
         beta_max=0.01,  # KL ~negligible vs the mm^2 recon (acts ~like an AE).
         cycle_steps=25,
@@ -525,7 +542,35 @@ def main() -> None:
     # chamfer_crisp_rvfw5) were removed at handover; see git history.
     # History + rationale: memory ``reconstruction-diagnosis``.
     EXPERIMENT = os.environ.get("VAE_EXPERIMENT", "chamfer_crisp_3label")
+    # atlas_* experiments take β from VAE_BETA (one run per β in the sweep).
+    beta_env = os.environ.get("VAE_BETA")
+    if EXPERIMENT.startswith("atlas_") and beta_env is None:
+        raise SystemExit(f"{EXPERIMENT} needs VAE_BETA, e.g. VAE_BETA=0.05")
+    beta = float(beta_env) if beta_env is not None else None
+    # Retraining recipe after the σ fix (docs/PLAN.md, "Retraining setup"):
+    # 3 labels, RMS-radius normalisation, linear β warm-up then constant, and run
+    # length set by steps: 32,768 samples (≈461 steps/epoch at 90% train).
+    atlas = dict(
+        recon_loss="chamfer",
+        merge_rvfw=True, substructure_labels=(1.0, 2.0, 3.0),
+        m_per_sub=(94, 113, 147), normalize_coords=True,
+        lr_encoder=1e-3, lr_decoder=1e-3,
+        dataset_length=32768,
+        alpha_start=0.0, alpha_warmup=10,
+        beta_schedule="linear", beta_warmup=15, beta_max=beta,
+    )
     experiments = {
+        # β sweep, β ∈ {0.01, 0.05, 0.1, 0.2}: about 15k steps, no early stopping,
+        # so every β trains equally long. Pick the largest β whose val_recon is
+        # within +10% of the best. Submit with train_sweep_slurm.sh.
+        "atlas_sweep": dict(
+            **atlas, n_epochs=32, min_epochs=32, run_tag=f"atlas_sweep_b{beta}",
+        ),
+        # The chosen β, about 30k steps, with early stopping.
+        "atlas_final": dict(
+            **atlas, n_epochs=64, min_epochs=40, early_stopping_patience=10,
+            run_tag=f"atlas_final_b{beta}",
+        ),
         # CRISPNESS run — ALL levers at once (#1 long training + #2 per-substructure
         # point budgets + #3 coordinate normalization):
         #   #1 Beetz ran ~300k steps ≈50× ours & our Chamfer loss was still

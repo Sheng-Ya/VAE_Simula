@@ -62,7 +62,7 @@ class TrainConfig:
             order as the decoder's per-substructure outputs / ``m_per_sub``.
             ``(1.0, 2.0, 3.0, 4.0)`` for the 4-label atlas; ``(1.0, 2.0, 3.0)``
             for the RVFW-merged 3-label scheme. Defaults to the 4-label atlas.
-        normalize_coords: If True, per-sample centre + unit-max-radius
+        normalize_coords: If True, per-sample centre + unit-RMS-radius
             normalization of the input before the encoder, with decoder output
             rescaled back to mm (crispness lever #3). Defaults to False.
         latent_dim: Latent space dimensionality.
@@ -71,8 +71,13 @@ class TrainConfig:
         alpha_start: Initial α value for the linear reconstruction schedule.
         alpha_end: Final α value for the linear reconstruction schedule.
         alpha_warmup: Steps over which α ramps from ``alpha_start`` to ``alpha_end``.
-        cycle_steps: Steps per β (KL weight) cycle.
+        cycle_steps: Epochs per β (KL weight) cycle (``beta_schedule="cyclical"``).
         beta_max: Peak β value.
+        beta_schedule: ``"cyclical"`` (Fu et al. 2019; ramp + hold, repeating) or
+            ``"linear"`` (0 → ``beta_max`` over ``beta_warmup`` epochs, then
+            constant). With ``"linear"``, ``best.pt``, early stopping and the LR
+            scheduler only start once both warm-ups are over.
+        beta_warmup: Epochs of the linear β ramp (``beta_schedule="linear"``).
         dcd_alpha: Temperature for density-aware Chamfer distance, i.e. the
             ``a`` in ``exp(-a * dist^2)``. Coordinates are in mm (heart span
             ~100 mm), so this must be small: at the previous 0.10 the distance
@@ -136,6 +141,8 @@ class TrainConfig:
     alpha_warmup: int = 40
     cycle_steps: int = 25
     beta_max: float = 0.2
+    beta_schedule: str = "cyclical"
+    beta_warmup: int = 15
     dcd_alpha: float = 0.004
     recon_loss: str = "density_aware_chamfer"
     chamfer_sample: int | None = None
@@ -152,3 +159,21 @@ class TrainConfig:
     log_losses: bool = True
     min_epochs: int = 20
     early_stopping_patience: int = 15
+
+    def __post_init__(self) -> None:
+        if self.beta_schedule not in ("cyclical", "linear"):
+            raise ValueError(
+                f"beta_schedule must be 'cyclical' or 'linear', got {self.beta_schedule!r}"
+            )
+        # 4 labels for the atlas (LV, RV, RVFW, EPI); 3 once RVFW is merged into RV.
+        n_labels = 3 if self.merge_rvfw else 4
+        if len(self.substructure_labels) != n_labels:
+            raise ValueError(
+                f"merge_rvfw={self.merge_rvfw} needs {n_labels} substructure_labels, "
+                f"got {self.substructure_labels}"
+            )
+        if self.m_per_sub is not None and len(self.m_per_sub) != n_labels:
+            raise ValueError(
+                f"m_per_sub needs one budget per substructure ({n_labels}), "
+                f"got {self.m_per_sub}"
+            )
