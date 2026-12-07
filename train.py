@@ -218,7 +218,8 @@ class Trainer:
                 p, t, n_sample=config.chamfer_sample
             )
 
-        self._best_recon: float = float("inf")
+        self._best_recon: float = float("inf")  # smoothed val_recon of best.pt
+        self._monitored: list[float] = []  # val_recon since monitoring began
         self._best_epoch: int = -1
         self._epochs_no_improve: int = 0
 
@@ -275,10 +276,17 @@ class Trainer:
             # alpha_end. During warmup a low alpha makes recon artificially
             # small, so tracking it earlier would always pick an early,
             # untrained epoch. This same signal drives early stopping.
+            # val_recon jumps by ±2-3 between epochs, so it is averaged over the
+            # last `select_window` monitored epochs before comparing.
             monitoring = epoch >= self._monitor_from
-            is_best = monitoring and val_recon < self._best_recon
+            score = float("inf")
+            if monitoring:
+                self._monitored.append(val_recon)
+                window = self._monitored[-self.config.select_window :]
+                score = sum(window) / len(window)
+            is_best = monitoring and score < self._best_recon
             if is_best:
-                self._best_recon = val_recon
+                self._best_recon = score
                 self._best_epoch = epoch
                 self._epochs_no_improve = 0
             elif monitoring:
@@ -305,7 +313,7 @@ class Trainer:
                 print(
                     f"\nEarly stopping at epoch {epoch + 1}: no val_recon "
                     f"improvement for {self._epochs_no_improve} epochs "
-                    f"(best epoch {self._best_epoch + 1}, val_recon "
+                    f"(best epoch {self._best_epoch + 1}, smoothed val_recon "
                     f"{self._best_recon:.4f})."
                 )
                 break
@@ -487,6 +495,7 @@ class Trainer:
                             "val_recon",
                             "val_kl",
                             "val_loss",
+                            "lr",
                         ]
                     )
                     + "\n"
@@ -503,6 +512,8 @@ class Trainer:
                         f"{val_recon:.4f}",
                         f"{val_kl:.4f}",
                         f"{val_loss:.4f}",
+                        # Encoder LR; ReduceLROnPlateau scales both groups alike.
+                        f"{self.optimizer.param_groups[0]['lr']:.3g}",
                     ]
                 )
                 + "\n"
@@ -569,6 +580,7 @@ def main() -> None:
         # The chosen β, about 30k steps, with early stopping.
         "atlas_final": dict(
             **atlas, n_epochs=64, min_epochs=40, early_stopping_patience=10,
+            select_window=5,
             run_tag=f"atlas_final_b{beta}",
         ),
         # CRISPNESS run — ALL levers at once (#1 long training + #2 per-substructure

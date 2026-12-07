@@ -102,7 +102,7 @@ class TestLogLossesEnabled:
     def test_tsv_has_correct_header(self, result) -> None:
         with open(result["tsv_path"]) as f:
             header = f.readline().rstrip("\n").split("\t")
-        expected = ["epoch", "alpha", "beta", "train_recon", "train_kl", "train_loss", "val_recon", "val_kl", "val_loss"]
+        expected = ["epoch", "alpha", "beta", "train_recon", "train_kl", "train_loss", "val_recon", "val_kl", "val_loss", "lr"]
         assert header == expected, f"Header mismatch: {header}"
 
     def test_tsv_one_row_per_epoch(self, result) -> None:

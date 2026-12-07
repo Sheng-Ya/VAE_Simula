@@ -17,8 +17,9 @@ good. This script reports, on fresh synthetic hearts and in the same metric:
 It also prints the dense-only mean nearest-neighbour distance in mm for each
 substructure, and the per-dimension KL of the latent (active units).
 
-Every checkpoint is scored on the same samples (fixed seed, separate from the
-training seed). The table is also written as ``eval_baselines.tsv`` next to
+Every checkpoint is scored on the fixed synthetic test set
+(``TEST_SEED``/``TEST_LENGTH`` in ``datasets/point_cloud_dataset.py``); the
+baselines are fitted on separate hearts drawn with ``--seed``. The table is also written as ``eval_baselines.tsv`` next to
 each checkpoint.
 
 Run from the repo root (on a compute node; see ``eval_slurm.sh``)::
@@ -38,7 +39,11 @@ import torch
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
-from datasets.point_cloud_dataset import PointCloudDataset  # noqa: E402
+from datasets.point_cloud_dataset import (  # noqa: E402
+    TEST_LENGTH,
+    TEST_SEED,
+    PointCloudDataset,
+)
 from models.loss import chamfer_distance  # noqa: E402
 from models.vae import PointVAE  # noqa: E402
 
@@ -54,19 +59,23 @@ _COLUMNS = (
 
 
 def _build_data(
-    n_fit: int, n_test: int, seed: int, merge_rvfw: bool, workers: int
+    n_fit: int, seed: int, merge_rvfw: bool, workers: int
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Generate ``n_fit + n_test`` coupled (ED, ES) hearts, each ``(B, 4, N)``."""
-    ds = PointCloudDataset(
-        _ROOT / "data",
-        length=n_fit + n_test,
-        seed=seed,
-        cache=True,
-        cache_workers=workers,
-        merge_rvfw=merge_rvfw,
-    )
-    ed = torch.stack([ds[i][0] for i in range(len(ds))])
-    es = torch.stack([ds[i][1] for i in range(len(ds))])
+    """``n_fit`` fit hearts (``seed``), then the fixed test set; each ``(B, 4, N)``."""
+    sets = [
+        PointCloudDataset(
+            _ROOT / "data",
+            length=length,
+            seed=s,
+            cache=True,
+            cache_workers=workers,
+            merge_rvfw=merge_rvfw,
+        )
+        for length, s in ((n_fit, seed), (TEST_LENGTH, TEST_SEED))
+    ]
+    pairs = [ds[i] for ds in sets for i in range(len(ds))]
+    ed = torch.stack([p[0] for p in pairs])
+    es = torch.stack([p[1] for p in pairs])
     return ed, es
 
 
@@ -235,8 +244,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("checkpoints", nargs="+", type=Path)
     parser.add_argument("--n-fit", type=int, default=3000, help="samples to fit baselines")
-    parser.add_argument("--n-test", type=int, default=1024, help="test samples")
-    parser.add_argument("--seed", type=int, default=12345, help="data seed (≠ training seed)")
+    parser.add_argument("--seed", type=int, default=12345, help="fit-set seed (≠ training seed)")
     parser.add_argument("--batch", type=int, default=64)
     parser.add_argument("--workers", type=int, default=8, help="cache-build processes")
     args = parser.parse_args()
@@ -253,8 +261,8 @@ def main() -> None:
             )
         )
         if merge not in data:
-            print(f"Generating {args.n_fit + args.n_test} hearts (merge_rvfw={merge})...")
-            data[merge] = _build_data(args.n_fit, args.n_test, args.seed, merge, args.workers)
+            print(f"Generating {args.n_fit + TEST_LENGTH} hearts (merge_rvfw={merge})...")
+            data[merge] = _build_data(args.n_fit, args.seed, merge, args.workers)
         evaluate(path, *data[merge], n_fit=args.n_fit, batch=args.batch, device=device)
 
 

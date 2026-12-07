@@ -116,6 +116,9 @@ class TrainConfig:
         min_epochs: Minimum epochs to train before early stopping may trigger.
         early_stopping_patience: Stop if ``val_recon`` has not improved for this
             many epochs (only counted once ``alpha`` has reached ``alpha_end``).
+        select_window: ``best.pt`` and early stopping compare the mean
+            ``val_recon`` of the last this many monitored epochs, not one
+            epoch's value. 1 = no smoothing.
     """
 
     data_dir: str = _DEFAULT_DATA_DIR
@@ -159,8 +162,11 @@ class TrainConfig:
     log_losses: bool = True
     min_epochs: int = 20
     early_stopping_patience: int = 15
+    select_window: int = 1
 
     def __post_init__(self) -> None:
+        if self.select_window < 1:
+            raise ValueError(f"select_window must be >= 1, got {self.select_window}")
         if self.beta_schedule not in ("cyclical", "linear"):
             raise ValueError(
                 f"beta_schedule must be 'cyclical' or 'linear', got {self.beta_schedule!r}"

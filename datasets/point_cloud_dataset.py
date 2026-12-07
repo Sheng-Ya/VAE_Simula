@@ -38,6 +38,12 @@ from ukb.pointcloud import get_point_cloud
 #: Structural region labels to retain; valve labels (5–8) are dropped.
 STRUCTURAL_LABELS: frozenset[int] = frozenset({1, 2, 3, 4})
 
+#: The fixed synthetic test set (docs/PLAN.md): only for final numbers and the
+#: R2 probe, never for training or choosing β. Its seed differs from every
+#: training seed, so its score vectors are an independent draw.
+TEST_SEED: int = 20261207
+TEST_LENGTH: int = 2048
+
 
 # ---------------------------------------------------------------------------
 # Parallel cache-build workers (module-level so they pickle across processes).
@@ -100,8 +106,8 @@ class PointCloudDataset(Dataset):
         data_dir: Directory containing (or to download) the atlas file.
         length: Number of samples in the dataset (epoch size). Defaults to
             1000.
-        n_points: If given, each phase tensor is randomly downsampled to this
-            many points. Must be ≤ the number of structural points (~5660).
+        n_points: If given, both phases are randomly downsampled to the same
+            this many points (one index set per item). Must be ≤ the number of structural points (~5660).
         seed: Optional integer seed for reproducible score sampling.
         cache: If True, precompute and store all (ED, ES) pairs in memory at
             init (~0.18 MB/sample) so later epochs skip regeneration. Safe
@@ -291,19 +297,6 @@ class PointCloudDataset(Dataset):
             results = ex.map(_cache_worker, self._scores, chunksize=chunksize)
             return [(torch.from_numpy(ed), torch.from_numpy(es)) for ed, es in results]
 
-    @staticmethod
-    def _downsample(tensor: torch.Tensor, n_points: int) -> torch.Tensor:
-        """Randomly downsample a ``(4, N)`` tensor to ``(4, n_points)``.
-
-        Args:
-            tensor: Input tensor of shape ``(4, N)``.
-            n_points: Target number of points.
-
-        Returns:
-            Downsampled tensor of shape ``(4, n_points)``.
-        """
-        idx = torch.randperm(tensor.shape[1])[:n_points]
-        return tensor[:, idx]
 
     # ------------------------------------------------------------------
     # Dataset interface
@@ -364,7 +357,8 @@ class PointCloudDataset(Dataset):
         )
 
         if self._n_points is not None:
-            ed = self._downsample(ed, self._n_points)
-            es = self._downsample(es, self._n_points)
+            # One index for both phases, so ED node i still pairs with ES node i.
+            idx = torch.randperm(ed.shape[1])[: self._n_points]
+            ed, es = ed[:, idx], es[:, idx]
 
         return ed, es

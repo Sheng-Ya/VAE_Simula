@@ -76,6 +76,17 @@ class TestItemShape:
         assert ed.shape == (4, N_DOWNSAMPLE)
         assert es.shape == (4, N_DOWNSAMPLE)
 
+    def test_downsample_keeps_ed_es_pairing(self, dataset, dataset_downsampled):
+        """ED and ES are downsampled with one index set, so the node pairs match.
+
+        Each downsampled ED column must sit at the same full-cloud node as the
+        ES column beside it.
+        """
+        ed_full, es_full = dataset[0]
+        ed, es = dataset_downsampled[0]
+        node = (ed[:3, :, None] == ed_full[:3, None, :]).all(0).float().argmax(1)
+        torch.testing.assert_close(es, es_full[:, node])
+
     def test_is_float32(self, dataset):
         """Both tensors must be float32 for GPU compatibility."""
         ed, es = dataset[0]

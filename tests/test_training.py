@@ -198,3 +198,31 @@ class TestLinearBetaSchedule:
         assert sched.get(5) == pytest.approx(cfg.beta_max)
         assert sched.get(50) == pytest.approx(cfg.beta_max)
         assert trainer._monitor_from == 5
+
+
+class TestSmoothedBestSelection:
+    """best.pt follows the windowed mean of val_recon, not one noisy epoch."""
+
+    # Epoch 1 dips alone (noise); epochs 3-5 are lower on average.
+    VAL = [10.0, 5.0, 9.0, 6.0, 6.0, 6.0]
+
+    def _best_epoch(self, tmp_path, window: int) -> int:
+        cfg = TrainConfig(
+            **{**_FAST_CONFIG, "n_epochs": len(self.VAL), "alpha_warmup": 0,
+               "min_epochs": 100, "log_losses": False},
+            checkpoint_dir=str(tmp_path), select_window=window,
+        )
+        trainer = Trainer(cfg)
+        vals = iter(self.VAL)
+        trainer.train_epoch = lambda epoch: (0.0, 0.0, 0.0)
+        trainer.val_epoch = lambda epoch: (next(vals), 0.0, 0.0)
+        trainer.save_checkpoint = lambda *a, **k: None
+        trainer.train()
+        return trainer._best_epoch
+
+    def test_window_1_keeps_the_single_lowest_epoch(self, tmp_path) -> None:
+        assert self._best_epoch(tmp_path, window=1) == 1
+
+    def test_window_3_ignores_a_lone_dip(self, tmp_path) -> None:
+        # Means: 10, 7.5, 8, 6.67, 7, 6 -> last epoch.
+        assert self._best_epoch(tmp_path, window=3) == 5

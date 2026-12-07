@@ -139,8 +139,8 @@ stale docs). The rest of the cleanup backlog comes later.
   The original item, for reference:
 - [ ] Pin the ukb-atlas version and write it into the checkpoint config. Older and newer versions
   scale the scores differently.
-- [ ] Downsampling with `n_points` draws a different random subset for ED and for ES
-  (`point_cloud_dataset.py:369-371`). Use one index set for both, or remove the option.
+- [x] *Done 2026-12-07:* downsampling with `n_points` now uses one index set for ED and ES
+  (tested). It drew a different random subset for each before.
 - [ ] Add `TrainConfig.__post_init__` to check that `merge_rvfw`, `substructure_labels` and
   `m_per_sub` agree. Today a mismatch silently trains a dead head or crashes late
   (`models/decoder.py:42,63-67`, `train.py:321-328`).
@@ -178,9 +178,11 @@ Order: environment and MPS speed test → RMS-radius normalisation (D3), the ste
   subsampling the target alone overstated the loss by 120% in the test. Validation stays exact.
   At 512 it gives 493 ms/step (4.2 min/epoch), 1,024 barely helps (595 ms). Not used unless the
   sweep becomes too slow.
-- [~] **Data:** 32,768 cached samples, split 90/10 into train and validation (done in the
-  `atlas_*` experiments). Still to do before the final numbers: a fixed test set of 2,048 samples
-  with its own seed, used only for the final numbers and the R2 probe.
+- [x] **Data:** 32,768 cached samples, split 90/10 into train and validation (done in the
+  `atlas_*` experiments). *Done 2026-12-07:* the fixed test set is `TEST_SEED`/`TEST_LENGTH`
+  (2,048) in `datasets/point_cloud_dataset.py`, used only for the final numbers and the R2 probe.
+  `scripts/eval_baselines.py` now scores on it (`--n-test` removed); the run in progress on eX3
+  still used the old 1,024 hearts drawn with seed 12345.
 - [x] *Done 2026-12-04:* `beta_schedule` and `beta_warmup` in `TrainConfig`; `TrainConfig` also
   rejects label and budget counts that don't match `merge_rvfw`. RMS-radius normalisation (D3) is
   in `models/vae.py`, so checkpoints from before 2026-12-04 no longer load correctly (they were
@@ -243,11 +245,11 @@ Open items:
 - [ ] **Train longer.** About 128 epochs (about 3.3 h on a V100) fits in the 6 h job limit. Don't
   resume from `best.pt` unless the warm-ups are changed too: `resume_from` loads only the model
   weights, so both warm-ups would run again.
-- [ ] Log the learning rate in `losses.tsv`. It isn't recorded, so there's no way to tell whether
-  `ReduceLROnPlateau` (patience 10) ever fired.
-- [ ] Minor: make the `best.pt` choice less sensitive to noise. val_recon jumps by ±2–3 between
-  epochs, and the single lowest epoch is kept. Use a larger fixed validation set, or select on a
-  smoothed val_recon.
+- [x] *Done 2026-12-07:* `losses.tsv` has an `lr` column (the encoder group's LR, last column).
+- [x] *Done 2026-12-07:* `TrainConfig.select_window` makes `best.pt` and early stopping compare
+  the mean val_recon over the last N monitored epochs; `atlas_final` uses 5. A larger validation set
+  wouldn't help much: it already has 3,277 hearts, so the noise comes from the weights moving between
+  epochs, not from sampling the validation set.
 
 ### 3. Retrain and add baselines (F2, F6, F7, F8): needs D3
 - [ ] Retrain the reconstruction model and the latent model on the corrected data.
