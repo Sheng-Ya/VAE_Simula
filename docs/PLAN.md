@@ -208,6 +208,47 @@ Order: environment and MPS speed test → RMS-radius normalisation (D3), the ste
     times above slip.
 - [ ] **Fixed:** latent size 32 and the 3-label scheme.
 
+### Review of the first full run (2026-12-07)
+Run: `atlas_final`, β = 0.2, eX3 job 1561355, `checkpoints/2026-12-05_040332_atlas_final_b0.2/`.
+The findings come from `losses.tsv`, the loss plot and the four sweep runs. No baselines have been
+computed yet.
+
+- It stopped at its epoch limit (64), not by early stopping. `best.pt` is epoch 61 (val_recon
+  110.49), and train_recon was still falling by about 0.2 per epoch.
+- 64 epochs took 1 h 39 min on a V100, cache build included, against about 6 h estimated for MPS.
+- The rise in val_recon over epochs 1–10 is the α warm-up adding the dense term. val_recon from
+  before α reaches 1 can't be compared with later values.
+- KL settles at about 30, and train and validation agree. Validation sits below training because
+  it decodes the latent mean, while training samples the latent.
+- All four sweep runs end with val_recon between 114 and 115, whatever β is. val_recon sums the
+  coarse and dense Chamfer distance (mm²) over 3 substructures. With only 94–147 coarse points per
+  substructure, much of it may be a fixed floor that no model can lower.
+
+Open items:
+- [ ] **Measure val_recon against baselines first.** Run `sbatch eval_slurm.sh`
+  (`scripts/eval_baselines.py`, added 2026-12-07). It scores the final run and the sweep runs, in
+  the val_recon metric, against these:
+  - the coarse-sampling floor;
+  - no motion;
+  - mean displacement;
+  - the linear ED→ES map.
+
+  It also gives the mean nearest-neighbour distance in mm and how many latent dimensions are
+  active. This covers the synthetic half of step 3's baselines.
+- [ ] **Re-check the choice of β.** The sweep rule picks the largest β within +10% of the best, and
+  with all four β tied it can only return the top of the grid (0.2). Pick β again on a metric
+  that responds to it (dense-only Chamfer, or mm distances), or extend the grid to 0.5 and 1.0.
+  Check how many latent dimensions are active at each β, because the latent-distance OOD score
+  depends on them.
+- [ ] **Train longer.** About 128 epochs (about 3.3 h on a V100) fits in the 6 h job limit. Don't
+  resume from `best.pt` unless the warm-ups are changed too: `resume_from` loads only the model
+  weights, so both warm-ups would run again.
+- [ ] Log the learning rate in `losses.tsv`. It isn't recorded, so there's no way to tell whether
+  `ReduceLROnPlateau` (patience 10) ever fired.
+- [ ] Minor: make the `best.pt` choice less sensitive to noise. val_recon jumps by ±2–3 between
+  epochs, and the single lowest epoch is kept. Use a larger fixed validation set, or select on a
+  smoothed val_recon.
+
 ### 3. Retrain and add baselines (F2, F6, F7, F8): needs D3
 - [ ] Retrain the reconstruction model and the latent model on the corrected data.
 - [ ] Report Chamfer distance in mm for these baselines, on synthetic data **and** on real healthy
