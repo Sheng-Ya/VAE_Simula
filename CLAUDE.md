@@ -51,25 +51,44 @@ point cloud autoencoders for MI prediction"). Clinical foundation: **Monopoli et
 PCA-based predecessor project (`StatisticalShapeModelingForArrhythmicRiskInMVD.pdf`, same
 supervisors) by replacing linear PCA with the non-linear Point VAE.
 
-## Environment & running (Windows 11, PowerShell)
+## Environment & running
 
-- Python ≥3.12, deps managed by **`uv`**. Venv at `.venv/`; interpreter is
-  `.venv\Scripts\python.exe` (note: `python -m pip` is unavailable — use `uv pip ...`).
-- Install deps: `uv sync`. Run: `uv run train.py`, `uv run pytest tests/`, etc.
-- **Device:** `train.py:main()` reads `VAE_DEVICE` (default `auto`: CUDA, then MPS, then CPU).
-  macOS installs PyPI torch (MPS); Windows/Linux use the cu126 index (`pyproject.toml`).
+Common to all machines: Python ≥3.12, deps managed by **`uv`** (`uv sync`; venv at `.venv/`;
+`python -m pip` is unavailable — use `uv pip ...`). Run things with `uv run ...`.
+**Device:** `train.py:main()` reads `VAE_DEVICE` (default `auto`: CUDA, then MPS, then CPU).
+macOS installs PyPI torch (MPS); Windows/Linux use the cu126 index (`pyproject.toml`).
+Training run is chosen with `VAE_EXPERIMENT` (and `VAE_BETA` for the sweep).
+
+**Mac (macOS, zsh terminal) — main dev machine.** Code editing, `uv run pytest tests/`,
+short MPS smoke-test training runs before submitting to eX3, and all analysis/plotting/OOD
+scripts on checkpoints copied back from eX3. Full training does not run here.
+
+**eX3 (Simula HPC, Linux + Slurm) — real training.** Run from a terminal ssh session on the
+eX3 login node; jobs go to a GPU node.
+- Flow: push from the Mac → `git pull` on eX3 → `sbatch` → `scp` the run's `checkpoints/`
+  directory back to the Mac for analysis.
+- One-time setup on the login node (compute nodes may lack internet): install `uv`,
+  `uv sync`, copy `data/UKBRVLV.h5` over. Jobs `source .venv/bin/activate` and run
+  `python -u train.py`; logs go to `logs/`.
+- `train_slurm.sh` — single run (`VAE_EXPERIMENT=... sbatch --export=ALL train_slurm.sh`).
+  `train_sweep_slurm.sh` — β sweep as a Slurm array, then `uv run scripts/pick_sweep_beta.py`.
+  `test_gpu_slurm.sh` — 10-min GPU/venv sanity check. Monitor with `squeue -u $USER`.
+- Slurm scripts must keep `ulimit -v "$(ulimit -Hv)"`: eX3's 16 GB soft virtual-memory limit
+  otherwise kills torch + CUDA with `MemoryError`.
+- `train_gpu.pbs` is stale (PBS, not used).
+
+**Windows 11 lab machine (PowerShell) — local CUDA GPU.** Interpreter is
+`.venv\Scripts\python.exe`. The cu126 pin in `pyproject.toml` matches its NVIDIA driver
+(566.07, max CUDA 12.7); don't bump to cu128 without a driver update.
 ## Known gotchas / current state
 
 - **Open work and known issues: see `docs/PLAN.md`** (2026-11-24 review findings). Read it before
   changing data generation, training or OOD scoring. Some notes below are stale; PLAN.md lists which.
-- **No trained checkpoint exists yet** — `checkpoints/` runs are empty. Eval/PCA scripts need
-  a trained `best.pt`/`checkpoint_epoch_*.pt` first, and several scripts point at stale
-  timestamps (e.g. `2026-06-16_1546`, `2026-06-19_1116`) not present.
 - `models/README.md` and `datasets/README.md` document an **old `vae_loss(..., recon=...)`
   API** that no longer matches `models/loss.py` — stale docs, ignore/fix.
 - Beetz feeds ED+ES *concatenated* to reconstruct both; here it's intentionally **ED in →
   predict ES** so reconstruction error measures abnormal *motion*, not just static shape.
-- Oslo MVD cohort is not yet normalised; supervisors normalise by scaling to patient height.
+- Oslo MVD cohort is not yet normalised; previously normalized by scaling to patient height.
 
 ## Conventions
 

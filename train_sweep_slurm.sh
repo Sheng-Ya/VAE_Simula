@@ -4,8 +4,8 @@
 #
 # Submit:   sbatch train_sweep_slurm.sh
 # Monitor:  squeue -u $USER ; tail -f logs/ukb_vae_sweep_<jobid>_<task>.out
-# Results:  checkpoints/*_atlas_sweep_b<β>/losses.tsv (pick the largest β whose
-#           val_recon is within +10% of the best; docs/PLAN.md).
+# Results:  uv run scripts/pick_sweep_beta.py picks the largest β whose mean
+#           val_recon over the last 5 epochs is within +10% of the best (docs/PLAN.md).
 # Then the final run:
 #           VAE_EXPERIMENT=atlas_final VAE_BETA=<β> sbatch --export=ALL train_slurm.sh
 

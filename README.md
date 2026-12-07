@@ -77,6 +77,10 @@ uv run python -u train.py
 # or name the recipe explicitly and pick a GPU
 VAE_EXPERIMENT=chamfer_crisp_3label    CUDA_VISIBLE_DEVICES=0 uv run python -u train.py
 VAE_EXPERIMENT=chamfer_crisp_3label_b1 CUDA_VISIBLE_DEVICES=1 uv run python -u train.py
+
+# β sweep on eX3, then pick β (last-5-epoch mean val_recon, +10% rule)
+sbatch train_sweep_slurm.sh
+uv run scripts/pick_sweep_beta.py
 ```
 
 Each run writes `checkpoints/<timestamp>_<run_tag>/` holding `losses.tsv`, `best.pt` and
@@ -97,7 +101,7 @@ uv run scripts/ood_score.py --self-test
 uv run scripts/ood_score.py --mvd-root datasets/VTK_MVD
 ```
 
-`scripts/` holds 15 current tools; `scripts/legacy/` holds the superseded ones, with a
+`scripts/` holds 16 current tools; `scripts/legacy/` holds the superseded ones, with a
 README explaining why each group was retired.
 
 ### Tests
@@ -164,7 +168,7 @@ VAE_Simula/
 │   ├── mvd_dataset.py              the disease loader: VTK -> aligned (4, N) ED/ES
 │   ├── align.py                    label-aware rigid ICP into the atlas frame
 │   └── ...                         ED/ES detection, alignment QC, VTK inspection
-├── scripts/                        15 current tools: analysis, scoring, figures
+├── scripts/                        16 current tools: analysis, scoring, figures
 │   └── legacy/                     superseded files, kept as the evidence record
 ├── utils/                          plotting helpers, split_by_substructure, history
 ├── tests/                          pytest suite, 200 tests

@@ -197,7 +197,9 @@ Order: environment and MPS speed test → RMS-radius normalisation (D3), the ste
     `VAE_EXPERIMENT=atlas_final VAE_BETA=<β> sbatch --export=ALL train_slurm.sh`.
   - **Sweep:** β ∈ {0.01, 0.05, 0.1, 0.2}, about 16k steps each (32,768 samples × 32 epochs,
     about 3 h each, about 12 h in total on MPS with the exact loss). Choose the largest β whose
-    synthetic validation ES prediction error is within +10% of the best.
+    synthetic validation ES prediction error is within +10% of the best. Score each run by its
+    mean val_recon over the last 5 epochs, not its best epoch: in the β=0.01 run val_recon swung
+    by about ±10% between epochs (decided 2026-12-04). `uv run scripts/pick_sweep_beta.py`.
   - **Full run:** that β alone for about 33k steps (32,768 samples × 64 epochs, about 6 h on MPS),
     with early stopping.
   - Check the first sweep run's loss curve before relying on these numbers. They come from the old

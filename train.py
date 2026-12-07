@@ -561,8 +561,8 @@ def main() -> None:
     )
     experiments = {
         # β sweep, β ∈ {0.01, 0.05, 0.1, 0.2}: about 15k steps, no early stopping,
-        # so every β trains equally long. Pick the largest β whose val_recon is
-        # within +10% of the best. Submit with train_sweep_slurm.sh.
+        # so every β trains equally long. Pick β with scripts/pick_sweep_beta.py
+        # (last-5-epoch mean val_recon, +10% rule). Submit with train_sweep_slurm.sh.
         "atlas_sweep": dict(
             **atlas, n_epochs=32, min_epochs=32, run_tag=f"atlas_sweep_b{beta}",
         ),

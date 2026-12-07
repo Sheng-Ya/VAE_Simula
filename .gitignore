@@ -9,6 +9,7 @@ checkpoints/
 .github/skills
 .DS_Store
 docs/Audit
+logs/
 
 
 # Private / copyrighted material — do NOT publish
@@ -242,3 +243,6 @@ poetry.toml
 pyrightconfig.json
 
 # End of https://www.toptal.com/developers/gitignore/api/macos,python
+
+# Analysis outputs (plots, CSVs)
+results/
