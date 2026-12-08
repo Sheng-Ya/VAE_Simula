@@ -577,9 +577,9 @@ def main() -> None:
         "atlas_sweep": dict(
             **atlas, n_epochs=32, min_epochs=32, run_tag=f"atlas_sweep_b{beta}",
         ),
-        # The chosen β, about 30k steps, with early stopping.
+        # The chosen β, about 60k steps, with early stopping.
         "atlas_final": dict(
-            **atlas, n_epochs=64, min_epochs=40, early_stopping_patience=10,
+            **atlas, n_epochs=128, min_epochs=40, early_stopping_patience=10,
             select_window=5,
             run_tag=f"atlas_final_b{beta}",
         ),
